@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>4-Robot Chocolate Box Sorting Station</title>
+<link rel="stylesheet" href="./css/app.css">
+<script>try{if(localStorage.getItem('chocosort-theme')==='light')document.documentElement.dataset.theme='light';}catch{}</script>
+<script type="importmap">
+{ "imports": {
+    "three": "./vendor/three/build/three.module.js",
+    "three/addons/": "./vendor/three/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<div id="banner">
+  <span id="bannerPill" class="pill">Idle</span>
+  <span id="bannerText">Press Play to start filling the 3×3 box.</span>
+</div>
+
+<main>
+  <section id="viewport">
+    <canvas id="c3d"></canvas>
+    <div id="presets"></div>
+    <div id="floatingActions">
+      <span class="badge" title="Click rotating coins on the conveyor (+1) and ♻ on empty trays/store (-1)">🪙 <b id="coinsCount" style="color:#fbbf24">0</b></span>
+      <span class="badge">Boxes done: <b id="boxesDone">0</b></span>
+      <span class="badge" title="Boxes currently on the output conveyor (auto-pauses when > 3)">Conveyor: <b id="conveyorCount">0/3</b></span>
+      <span class="badge" title="Empty 3×3 boxes remaining in the under-table magazine">Store: <b id="boxStoreStock">8/8</b></span>
+      <button id="btnMode" title="Toggle AUTO / MANUAL box replacement (synced with the 3D console key selector)">Mode: MANUAL</button>
+      <button id="btnEstop" class="danger" title="Latch or release Emergency Stop (also clickable on the 3D console)">E-STOP</button>
+      <button id="btnPattern" class="primary" title="Open the 3×3 box pattern editor in a new tab">Box pattern</button>
+      <button id="btnTheme" title="Switch to light mode">☀ Light</button>
+    </div>
+    <div id="miniPatternWrap">
+      <div>Active pattern</div>
+      <div id="miniPattern" class="mini-grid"></div>
+    </div>
+    <div id="hint">drag = rotate, right-drag = pan, wheel = zoom, click = part info, space = play/pause</div>
+    <div id="legend">
+      <div><i class="sw vac"></i>vacuum ON</div>
+      <div><i class="sw blow"></i>blow-off</div>
+      <div><i class="sw sig"></i>sensor ON</div>
+    </div>
+    <button id="btnSideToggle" title="Show side panel" aria-label="Toggle side panel" aria-expanded="false">«</button>
+  </section>
+
+  <aside id="side" class="collapsed">
+    <nav id="tabs">
+      <button data-tab="part" class="on">Part</button>
+      <button data-tab="robots">Robots</button>
+      <button data-tab="seq">Sequence</button>
+      <button data-tab="boxes">Boxes</button>
+      <button data-tab="log">Run log</button>
+    </nav>
+    <div id="tab-part" class="tab on"><p class="dim">Click any carriage, link, cylinder, suction cup, valve, tray, or box in the 3D view.</p></div>
+    <div id="tab-robots" class="tab"></div>
+    <div id="tab-seq" class="tab"></div>
+    <div id="tab-boxes" class="tab"><p class="dim">Completed boxes appear here and ride the 3D output conveyor belt. Click the rotating coin above any box to collect it.</p></div>
+    <div id="tab-log" class="tab"></div>
+  </aside>
+</main>
+
+<footer id="timeline">
+  <button id="play" title="Play / pause (Space)">Play</button>
+  <button id="nextStep" title="Jump to the next event in this box cycle">Next step</button>
+  <label class="ctl">Speed
+    <select id="speed">
+      <option value="0.25">0.25×</option>
+      <option value="0.5">0.5×</option>
+      <option value="1" selected>1×</option>
+      <option value="2">2×</option>
+      <option value="4">4×</option>
+    </select>
+  </label>
+  <input id="scrub" type="range" min="0" max="1000" value="0">
+  <span id="time" class="mono">0.00 / 0.00 s</span>
+  <span id="stepName">Ready</span>
+</footer>
+
+<script type="module" src="./js/app.js"></script>
+</body>
+</html>

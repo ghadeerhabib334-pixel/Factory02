@@ -1,0 +1,903 @@
+import { COLORS, COLOR_HEX, ROBOTS, CONVEYOR, BOX_STORE, BOX_CLAMP } from './config.js';
+import { loadPattern, onPatternChange, clonePattern, PRESETS } from './pattern-store.js';
+import { buildCycle, stateAt, fullTrays, fullSingleTray, cloneTrays, countTrayStock, canDisableRobot } from './sequencer.js';
+import { conveyorSlotX, isConveyorFull, stepConveyorBoxes } from './box-handling-logic.js';
+import { StationScene, CAMERA_PRESETS } from './scene.js';
+import { bindThemeToggle, onThemeChange } from './theme.js';
+
+const $ = id => document.getElementById(id);
+
+const canvas = $('c3d');
+const scene = new StationScene(canvas);
+const initialTheme = bindThemeToggle($('btnTheme'));
+scene.setTheme(initialTheme);
+onThemeChange(theme => scene.setTheme(theme));
+
+// State
+let activePattern = loadPattern();
+let pendingPattern = null;
+let trays = fullTrays();
+const robotEnabled = Object.fromEntries(ROBOTS.map(r => [r.id, true]));
+const robotVisible = Object.fromEntries(ROBOTS.map(r => [r.id, true]));
+let activeBoxPreFilled = [];
+let activeBoxAccumTime = 0;
+let cycle = buildCycle(activePattern, trays);
+let t = 0;
+let mode = 'idle'; // 'idle' | 'filling' | 'boxFull' | 'swapping' | 'storeEmpty'
+let playing = false;
+let resumeAfterSwap = false;
+let speed = 1;
+let boxesDone = 0;
+let coins = 0;
+let boxStock = BOX_STORE.capacity;
+let activeBoxPresent = true;
+let autoSwap = false;
+let autoSwapTimer = -1;
+let swapElapsed = 0;
+let swapDuration = BOX_CLAMP.swapDuration;
+let swapCommitted = false;
+let swapHasNextBox = true;
+let swapRefillLift = false;
+let airView = true;
+let showWorkspace = false;
+let cabinetDoorVisible = true;
+let eStop = false;
+let selectedPart = null;
+let lastLoggedEventIdx = -1;
+const runLog = [];
+const completedHistory = [];
+const conveyorBoxes = []; // { num, x, targetX, grid }
+let conveyorPaused = false;
+let resumePlayingAfterConveyor = false;
+
+function colorCSS(c) {
+  return c ? '#' + COLOR_HEX[c].toString(16).padStart(6, '0') : 'var(--empty-cell)';
+}
+
+function addLog(robot, text, warn = false, timeStr = null) {
+  const ts = timeStr ?? `Box #${boxesDone + 1} · ${t.toFixed(2)}s`;
+  runLog.push({ ts, robot, text, warn });
+  if (runLog.length > 300) runLog.shift();
+  renderLog();
+}
+
+function enabledRobotIds() {
+  return ROBOTS.filter(r => robotEnabled[r.id]).map(r => r.id);
+}
+
+function ensureRobotsForPattern(pattern) {
+  const needed = new Set(pattern.flat().filter(Boolean));
+  for (const c of needed) {
+    const hasOwner = ROBOTS.some(r => robotEnabled[r.id] && r.colors.includes(c));
+    if (!hasOwner) {
+      const first = ROBOTS.find(r => r.colors.includes(c));
+      if (first) {
+        robotEnabled[first.id] = true;
+        addLog('-', `Auto-enabled ${first.id} because active pattern uses ${c} chocolates.`);
+      }
+    }
+  }
+}
+
+function filledGridFromCycle(cyc) {
+  const grid = [[null, null, null], [null, null, null], [null, null, null]];
+  for (const p of (cyc.preFilled || [])) grid[p.slot.r][p.slot.c] = p.color;
+  for (const p of cyc.pieces) grid[p.slot.r][p.slot.c] = p.color;
+  return grid;
+}
+
+function recordCompletedBox(grid, cycleDuration, instantSlot = false) {
+  boxesDone++;
+  $('boxesDone').textContent = String(boxesDone);
+  const startX = instantSlot ? conveyorSlotX(conveyorBoxes.length) : 0;
+  conveyorBoxes.push({ num: boxesDone, x: startX, targetX: conveyorSlotX(conveyorBoxes.length), grid });
+  scene.addConveyorBox(boxesDone, grid, startX);
+  const count = grid.flat().filter(Boolean).length;
+  const now = new Date();
+  const timeStr = now.toTimeString().slice(0, 8);
+  completedHistory.push({ num: boxesDone, grid, count, cycleDuration, timeStr });
+  renderBoxesTab();
+  updateStoreUI();
+}
+
+function renderMiniPattern() {
+  const el = $('miniPattern');
+  el.innerHTML = '';
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
+    const d = document.createElement('div');
+    d.className = 'mini-cell';
+    d.style.background = colorCSS(activePattern[r][c]);
+    el.appendChild(d);
+  }
+}
+
+function renderBoxesTab() {
+  const el = $('tab-boxes');
+  if (!completedHistory.length) {
+    el.innerHTML = `<p class="dim">Completed boxes appear here and ride the 3D output conveyor belt. Machine pauses if > ${CONVEYOR.maxBeforePause} boxes accumulate.</p>`;
+    return;
+  }
+  el.innerHTML = completedHistory.slice().reverse().map(b => {
+    const cells = b.grid.flat().map(c => `<div class="mini-cell" style="background:${colorCSS(c)}"></div>`).join('');
+    const counts = { red: 0, blue: 0, green: 0, purple: 0 };
+    for (const c of b.grid.flat()) if (c) counts[c]++;
+    const summary = COLORS.filter(c => counts[c]).map(c => `${counts[c]} ${c}`).join(' · ') || 'empty';
+    return `
+      <div class="box-hist-card">
+        <div class="mini-grid">${cells}</div>
+        <div class="box-hist-meta">
+          <b>Box #${b.num} <span class="dim" style="font-weight:400">(${b.count}/9 pcs)</span></b>
+          <div class="dim" style="font-size:11px">${summary}</div>
+          <div class="dim mono" style="font-size:11px">${b.timeStr} · ${b.cycleDuration.toFixed(1)}s cycle</div>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function renderSequence() {
+  const el = $('tab-seq');
+  el.innerHTML = cycle.events.map((ev, i) => `
+    <div class="seq-item" data-i="${i}">
+      <span class="mono dim">${ev.t.toFixed(2)}s</span>
+      <span class="tag-r">${ev.robot}</span>
+      <span>${ev.text}</span>
+    </div>
+  `).join('');
+  el.querySelectorAll('.seq-item').forEach(node => {
+    node.addEventListener('click', () => {
+      if (mode === 'swapping') return;
+      const ev = cycle.events[+node.dataset.i];
+      seekTo(ev.t);
+    });
+  });
+}
+
+function highlightSequence() {
+  let idx = 0;
+  for (let i = 0; i < cycle.events.length; i++) {
+    if (cycle.events[i].t <= t + 1e-4) idx = i;
+  }
+  const nodes = $('tab-seq').children;
+  for (let i = 0; i < nodes.length; i++) nodes[i].classList.toggle('now', i === idx);
+  const cur = cycle.events[idx];
+  $('stepName').textContent = cur ? `${cur.robot !== '-' ? cur.robot + ': ' : ''}${cur.text}` : 'Ready';
+}
+
+function renderLog() {
+  const el = $('tab-log');
+  el.innerHTML = runLog.slice().reverse().map(e => `
+    <div class="log-item${e.warn ? ' warn' : ''}">
+      <span class="mono dim" style="white-space:nowrap">${e.ts}</span>
+      <span class="tag-r">${e.robot}</span>
+      <span>${e.text}</span>
+    </div>
+  `).join('');
+}
+
+function updateStoreUI() {
+  if ($('coinsCount')) $('coinsCount').textContent = String(coins);
+  if ($('boxStoreStock')) $('boxStoreStock').textContent = `${boxStock}/${BOX_STORE.capacity}`;
+  if ($('conveyorCount')) {
+    const n = conveyorBoxes.length;
+    $('conveyorCount').textContent = `${n}/${CONVEYOR.maxBeforePause}`;
+    $('conveyorCount').style.color = isConveyorFull(n) ? 'var(--warn)' : '';
+  }
+  if ($('btnMode')) {
+    $('btnMode').textContent = autoSwap ? 'Mode: AUTO' : 'Mode: MANUAL';
+    $('btnMode').classList.toggle('on', autoSwap);
+  }
+}
+
+function updateBanner() {
+  const pill = $('bannerPill');
+  const txt = $('bannerText');
+  const btnEst = $('btnEstop');
+  btnEst.classList.toggle('latched', eStop);
+  btnEst.textContent = eStop ? 'RELEASE E-STOP' : 'E-STOP';
+
+  const pendingNote = pendingPattern ? ' (New pattern queued for next box.)' : '';
+  if (eStop) {
+    pill.className = 'pill err'; pill.textContent = 'E-STOP';
+    txt.textContent = 'EMERGENCY STOP ACTIVE — All 8 servo drives (STO) and 4 vacuum pumps cut. Click E-STOP (3D mushroom or top-right) to release.';
+  } else if (conveyorPaused) {
+    pill.className = 'pill warn'; pill.textContent = 'Conveyor full';
+    txt.textContent = `Auto-paused: ${conveyorBoxes.length} boxes on conveyor (> ${CONVEYOR.maxBeforePause}). Click rotating coins on the belt until ≤ ${CONVEYOR.maxBeforePause} to resume automatically.`;
+  } else if (mode === 'swapping') {
+    pill.className = 'pill run'; pill.textContent = 'Swapping';
+    txt.textContent = swapRefillLift
+      ? 'Pushing up next empty 3×3 box from the under-table store and closing straight barrier...'
+      : 'Retracting straight barrier, pushing filled box onto conveyor belt, and lifting next empty box...';
+  } else if (mode === 'storeEmpty') {
+    pill.className = 'pill warn'; pill.textContent = 'Store empty';
+    txt.textContent = 'Under-table box store is empty (0/8). Click the ♻ symbol on the empty box opening to reload 8 boxes (-1 🪙).';
+  } else if (mode === 'boxFull') {
+    pill.className = cycle.missing.length ? 'pill warn' : 'pill ok';
+    pill.textContent = cycle.missing.length ? 'Tray low' : 'Box full';
+    txt.textContent = (cycle.missing.length
+      ? 'Box cycle finished with empty slots (a tray ran out). Click ♻ on empty trays (-1 🪙) and press the amber RESET button on the 3D console.'
+      : autoSwap
+        ? '3×3 box is complete! AUTO mode will push it onto the conveyor and lift the next box...'
+        : '3×3 box is complete! Click the amber RESET button on the 3D console (or switch selector to AUTO) to push it onto the conveyor.') + pendingNote;
+  } else if (playing) {
+    pill.className = 'pill run'; pill.textContent = 'Running';
+    txt.textContent = `4 robots sorting chocolates into the box held by the straight barrier (${autoSwap ? 'AUTO' : 'MANUAL'} mode).` + pendingNote;
+  } else {
+    pill.className = 'pill'; pill.textContent = 'Idle';
+    txt.textContent = (t > 0 ? 'Paused. Press Play or scrub the timeline.' : 'Press Play to start filling the 3×3 box.') + pendingNote;
+  }
+}
+
+function hexCSS(hex) {
+  return '#' + hex.toString(16).padStart(6, '0');
+}
+
+let robotsControlsBuilt = false;
+
+function initRobotsTabControls() {
+  if (robotsControlsBuilt) return;
+  const tab = $('tab-robots');
+  if (!tab) return;
+  robotsControlsBuilt = true;
+  tab.innerHTML = `
+    <div id="robotsControls" class="card" style="padding:8px 10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:12px">
+        <span>Active: <b id="activeRobotCount">4/4</b></span>
+        <span>Box cycle: <b id="robotCycleTime" class="mono">0.00 s</b></span>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:5px">
+        ${ROBOTS.map(def => `
+          <div style="display:flex;align-items:center;gap:6px;font-size:12px">
+            <i class="dot" style="background:${hexCSS(def.accent)}"></i>
+            <b style="min-width:24px">${def.id}</b>
+            <span class="dim" style="font-size:11px;flex:1">${def.colors.join('/')}</span>
+            <button id="btnRobOn-${def.id}" style="padding:2px 8px;font-size:11px">ON</button>
+            <button id="btnRobVis-${def.id}" style="padding:2px 8px;font-size:11px">Hide</button>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+    <div id="robotsLive"></div>`;
+
+  for (const def of ROBOTS) {
+    $(`btnRobOn-${def.id}`).addEventListener('click', () => toggleRobotEnabled(def.id));
+    $(`btnRobVis-${def.id}`).addEventListener('click', () => toggleRobotVisible(def.id));
+  }
+}
+
+function updateRobotControlsUI() {
+  initRobotsTabControls();
+  const enabledList = enabledRobotIds();
+  const enabledSet = new Set(enabledList);
+  if ($('activeRobotCount')) $('activeRobotCount').textContent = `${enabledList.length}/${ROBOTS.length}`;
+  if ($('robotCycleTime')) {
+    const totalDur = activeBoxAccumTime + cycle.duration;
+    $('robotCycleTime').textContent = `${totalDur.toFixed(2)} s`;
+  }
+  for (const def of ROBOTS) {
+    const onBtn = $(`btnRobOn-${def.id}`);
+    const visBtn = $(`btnRobVis-${def.id}`);
+    if (onBtn) {
+      const isOn = robotEnabled[def.id];
+      const canTurnOff = isOn ? canDisableRobot(def.id, activePattern, enabledSet) : true;
+      onBtn.textContent = isOn ? 'ON' : 'OFF';
+      onBtn.classList.toggle('on', isOn);
+      onBtn.disabled = isOn && !canTurnOff;
+      onBtn.title = isOn && !canTurnOff
+        ? `Cannot disable ${def.id}: still needed for ${def.colors.join('/')} chocolates in the active pattern`
+        : (isOn ? `Disable ${def.id} to compare box time with fewer robots` : `Enable ${def.id}`);
+    }
+    if (visBtn) {
+      const isVis = robotVisible[def.id];
+      visBtn.textContent = isVis ? 'Hide' : 'Show';
+      visBtn.classList.toggle('on', !isVis);
+      visBtn.title = isVis ? `Hide ${def.id} in 3D view` : `Show ${def.id} in 3D view`;
+    }
+  }
+}
+
+function toggleRobotEnabled(id) {
+  const enabledSet = new Set(enabledRobotIds());
+  if (robotEnabled[id] && !canDisableRobot(id, activePattern, enabledSet)) {
+    addLog('-', `Cannot disable ${id}: its chocolates are still used in the active pattern.`, true);
+    return;
+  }
+  robotEnabled[id] = !robotEnabled[id];
+  addLog('-', `${id} turned ${robotEnabled[id] ? 'ON' : 'OFF'} (${enabledRobotIds().length}/${ROBOTS.length} active robots).`);
+  if (mode !== 'swapping') {
+    if (t > 0 && mode !== 'boxFull') {
+      const placedNow = cycle.pieces
+        .filter(p => p.placeT <= t + 1e-4)
+        .map(p => ({ id: p.id, color: p.color, slot: { ...p.slot } }));
+      activeBoxPreFilled = [...activeBoxPreFilled, ...placedNow];
+      activeBoxAccumTime += t;
+      // Commit picked-so-far tray items to trays
+      const pickedIds = new Set(cycle.pieces.filter(p => p.pickT <= t + 1e-4).map(p => p.id));
+      for (const c of COLORS) {
+        trays[c] = (cycle.traysBefore[c] || []).map(p => ({ ...p, present: p.present && !pickedIds.has(p.id) }));
+      }
+      rebuildCycle(false, activeBoxPreFilled);
+    } else if (mode === 'idle' && t === 0) {
+      rebuildCycle(false, activeBoxPreFilled);
+    }
+  }
+  updateRobotControlsUI();
+}
+
+function toggleRobotVisible(id) {
+  robotVisible[id] = !robotVisible[id];
+  scene.setRobotVisible(id, robotVisible[id]);
+  updateRobotControlsUI();
+}
+
+function updateRobotsPanel(st) {
+  const tab = $('tab-robots');
+  if (!tab.classList.contains('on')) return;
+  initRobotsTabControls();
+  const liveEl = $('robotsLive');
+  if (!liveEl) return;
+  const stockNow = {}, trayCap = {};
+  for (const c of COLORS) {
+    const list = cycle.traysBefore[c] || [];
+    trayCap[c] = list.length;
+    let n = list.filter(p => p.present).length;
+    for (const p of st.pieces) if (p.color === c && p.where !== 'tray') n--;
+    stockNow[c] = n;
+  }
+  const trayStrip = `
+    <div class="card" style="padding:7px 10px">
+      <div class="dim" style="font-size:11px;margin-bottom:4px">Tray stock (4 quadrant workspaces)</div>
+      <div style="display:flex;justify-content:space-between;gap:6px;font-size:12px" class="mono">
+        ${COLORS.map(c => `<span><i class="dot" style="background:${colorCSS(c)};margin-right:4px"></i>${stockNow[c]}/${trayCap[c]}</span>`).join('')}
+      </div>
+    </div>`;
+  liveEl.innerHTML = trayStrip + ROBOTS.map(def => {
+    const s = st.robots[def.id];
+    const isOn = robotEnabled[def.id];
+    const io = (name, on, cls = 'on') => `<span class="io${on ? ' ' + cls : ''}">${name}</span>`;
+    const targetBadge = !isOn
+      ? `<span class="dim" style="margin-left:auto;font-weight:400;font-size:12px">OFF</span>`
+      : s.color
+        ? `<span style="margin-left:auto;font-weight:400;display:inline-flex;align-items:center;gap:4px;font-size:12px"><i class="dot" style="background:${colorCSS(s.color)}"></i>${s.color}</span>`
+        : `<span class="dim" style="margin-left:auto;font-weight:400;font-size:12px">idle</span>`;
+    return `
+      <div class="card" style="${isOn ? '' : 'opacity:0.55'}">
+        <h3><i class="dot" style="background:${hexCSS(def.accent)}"></i>${def.id} <span class="dim" style="font-weight:400;font-size:11px">${def.side}-${def.rail}</span>${targetBadge}</h3>
+        <div class="kv">
+          <span>Step</span><span>${s.step}</span>
+          <span>Carriages</span><span class="mono">x1=${s.x1.toFixed(0)}  x2=${s.x2.toFixed(0)} mm</span>
+          <span>Tool tip</span><span class="mono">(${s.x.toFixed(0)}, ${s.y.toFixed(0)})  Z=${s.z.toFixed(0)} mm</span>
+        </div>
+        <div class="io-row">
+          ${io('Y1 Z-cyl', s.Y1)}
+          ${io('Y2 Vac', s.Y2, 'air')}
+          ${io('Y3 Blow', s.Y3, 'blow')}
+          ${io('S1 Up', s.S1)}
+          ${io('S2 Dn', s.S2)}
+          ${io('B1 Grip', s.B1, 'air')}
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function updatePartPanel(st) {
+  const tab = $('tab-part');
+  if (!selectedPart) return;
+  const { info, robotId } = selectedPart;
+  const live = info.live ? (robotId ? info.live(st.robots[robotId]) : info.live()) : '';
+  tab.innerHTML = `
+    <div class="card">
+      <h3>${info.title}</h3>
+      <p style="margin:6px 0">${info.text}</p>
+      ${live ? `<div class="mono" style="padding:6px 8px;background:#101620;border-radius:5px;border:1px solid #2a364a;margin-top:6px">${live}</div>` : ''}
+    </div>`;
+}
+
+function seekTo(newT) {
+  t = Math.min(Math.max(newT, 0), cycle.duration);
+  if (t >= cycle.duration - 1e-4) {
+    mode = 'boxFull';
+    playing = false;
+    $('play').textContent = 'Play';
+  } else if (mode === 'boxFull') {
+    mode = playing ? 'filling' : 'idle';
+  }
+  updateTimelineUI();
+  updateBanner();
+  highlightSequence();
+}
+
+function updateTimelineUI() {
+  $('scrub').value = cycle.duration > 0 ? Math.round((t / cycle.duration) * 1000) : 0;
+  $('time').textContent = `${t.toFixed(2)} / ${cycle.duration.toFixed(2)} s`;
+}
+
+function rebuildCycle(resetLog = false, preFilled = activeBoxPreFilled) {
+  ensureRobotsForPattern(activePattern);
+  cycle = buildCycle(activePattern, trays, { enabledRobots: enabledRobotIds(), preFilled });
+  t = 0;
+  lastLoggedEventIdx = -1;
+  if (resetLog) runLog.length = 0;
+  renderMiniPattern();
+  renderSequence();
+  updateTimelineUI();
+  highlightSequence();
+  updateRobotControlsUI();
+  updateBanner();
+}
+
+// Camera preset buttons
+const presetWrap = $('presets');
+for (const name of Object.keys(CAMERA_PRESETS)) {
+  const b = document.createElement('button');
+  b.textContent = name;
+  b.addEventListener('click', () => scene.setCameraPreset(name));
+  presetWrap.appendChild(b);
+}
+
+// Tabs
+document.querySelectorAll('#tabs button').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#tabs button').forEach(b => b.classList.remove('on'));
+    document.querySelectorAll('.tab').forEach(tb => tb.classList.remove('on'));
+    btn.classList.add('on');
+    $('tab-' + btn.dataset.tab).classList.add('on');
+  });
+});
+
+// Side panel collapse/expand toggle
+function setSideOpen(open) {
+  const side = $('side');
+  const btn = $('btnSideToggle');
+  if (!side || !btn) return;
+  side.classList.toggle('collapsed', !open);
+  btn.textContent = open ? '»' : '«';
+  btn.title = open ? 'Hide side panel' : 'Show side panel';
+  btn.setAttribute('aria-expanded', String(open));
+  scene.resize();
+}
+if ($('btnSideToggle')) {
+  $('btnSideToggle').addEventListener('click', () => {
+    setSideOpen($('side').classList.contains('collapsed'));
+  });
+}
+
+// Optional header controls
+if ($('tAir')) {
+  $('tAir').addEventListener('click', e => {
+    airView = !airView;
+    e.currentTarget.classList.toggle('on', airView);
+  });
+}
+if ($('tWork')) {
+  $('tWork').addEventListener('click', e => {
+    showWorkspace = !showWorkspace;
+    e.currentTarget.classList.toggle('on', showWorkspace);
+    scene.setWorkspaceVisible(showWorkspace);
+  });
+}
+if ($('tDoor')) {
+  $('tDoor').addEventListener('click', e => {
+    cabinetDoorVisible = !cabinetDoorVisible;
+    e.currentTarget.classList.toggle('on', !cabinetDoorVisible);
+    e.currentTarget.textContent = cabinetDoorVisible ? 'Hide cabinet door' : 'Show cabinet door';
+    scene.setCabinetDoorVisible(cabinetDoorVisible);
+  });
+}
+if ($('explode')) {
+  $('explode').addEventListener('input', e => scene.setExplode(parseFloat(e.target.value)));
+}
+
+function toggleEstop(source = 'Header') {
+  eStop = !eStop;
+  if (eStop) {
+    playing = false;
+    $('play').textContent = 'Play';
+    addLog('-', `${source}: E-STOP LATCHED! Safe Torque Off (STO) & vacuum pumps cut.`, true);
+  } else {
+    addLog('-', `${source}: E-STOP released. Drives & pumps ready.`);
+  }
+  updateBanner();
+}
+$('btnEstop').addEventListener('click', () => toggleEstop('Header'));
+
+$('btnPattern').addEventListener('click', () => {
+  window.open('./pattern.html', '_blank', 'noopener');
+});
+
+function currentTrayRemaining(color) {
+  const st = stateAt(cycle, t);
+  const list = cycle.traysBefore[color] || [];
+  let rem = list.filter(p => p.present).length;
+  for (const p of st.pieces) if (p.color === color && p.where !== 'tray') rem--;
+  return rem;
+}
+
+function refillSingleTrayWithCoin(color, source = '3D ♻') {
+  if (currentTrayRemaining(color) > 0) {
+    addLog('-', `${source}: Cannot refill ${color.toUpperCase()} tray — tray is not empty!`, true);
+    return false;
+  }
+  if (coins < 1) {
+    addLog('-', `${source}: Need 1 🪙 to refill ${color.toUpperCase()} tray (click a rotating coin on the conveyor first!).`, true);
+    return false;
+  }
+  coins -= 1;
+  const fresh = fullSingleTray(color);
+  const needsInCurrentBox = cycle.missing.some(m => m.color === color);
+
+  if (needsInCurrentBox && activeBoxPresent && mode !== 'swapping') {
+    // Snapshot chocolates already placed in the current box and auto-fill the missing slots of this color
+    const placedNow = cycle.pieces
+      .filter(p => p.placeT <= t + 1e-4)
+      .map(p => ({ id: p.id, color: p.color, slot: { ...p.slot } }));
+    activeBoxPreFilled = [...activeBoxPreFilled, ...placedNow];
+    activeBoxAccumTime += t;
+    trays = cloneTrays(cycle.traysAfter);
+    trays[color] = fresh;
+    rebuildCycle(false, activeBoxPreFilled);
+    if (!eStop && !conveyorPaused) {
+      mode = 'filling';
+      playing = true;
+      resumeAfterSwap = autoSwap;
+      $('play').textContent = 'Pause';
+    }
+    addLog('-', `${source}: Refilled ${color.toUpperCase()} tray (-1 🪙 → ${coins}) — automatically filling remaining ${color} slots in current box.`);
+  } else {
+    trays[color] = fresh;
+    if (mode === 'idle' && t === 0) {
+      rebuildCycle();
+    } else {
+      cycle.traysAfter[color] = fresh.map(p => ({ ...p }));
+      const usedIds = new Set(cycle.pieces.filter(p => p.color === color).map(p => p.id));
+      cycle.traysBefore[color] = fresh.map(p => (usedIds.has(p.id) ? { ...p, present: false } : { ...p }));
+    }
+    addLog('-', `${source}: Refilled ${color.toUpperCase()} tray with ${fresh.length} chocolates (-1 🪙 → ${coins}).`);
+  }
+  updateStoreUI();
+  updateBanner();
+  return true;
+}
+
+function toggleAutoSwap(source = 'Header') {
+  autoSwap = !autoSwap;
+  addLog('-', `${source}: Selector switched to ${autoSwap ? 'AUTO' : 'MANUAL'} box-replacement mode.`);
+  if (autoSwap && mode === 'boxFull' && !eStop && cycle.missing.length === 0) {
+    resumeAfterSwap = true;
+    autoSwapTimer = 0.25;
+  } else if (!autoSwap) {
+    autoSwapTimer = -1;
+  }
+  updateStoreUI();
+  updateBanner();
+}
+if ($('btnMode')) $('btnMode').addEventListener('click', () => toggleAutoSwap('Header'));
+
+function refillBoxStore(source = '3D ♻') {
+  if (boxStock > 0) {
+    addLog('-', `${source}: Cannot refill box store — store is not empty (${boxStock}/${BOX_STORE.capacity}).`, true);
+    return;
+  }
+  if (coins < 1) {
+    addLog('-', `${source}: Need 1 🪙 to refill the box store (click a rotating coin on the conveyor first!).`, true);
+    return;
+  }
+  coins -= 1;
+  boxStock = BOX_STORE.capacity;
+  addLog('-', `${source}: Under-table box store refilled (${boxStock}/${BOX_STORE.capacity} empty boxes, -1 🪙 → ${coins}).`);
+  if (!activeBoxPresent && mode !== 'swapping' && !eStop) {
+    mode = 'swapping';
+    swapRefillLift = true;
+    swapDuration = BOX_CLAMP.refillLiftDuration;
+    swapElapsed = 0;
+    swapCommitted = true;
+    swapHasNextBox = true;
+    resumeAfterSwap = autoSwap;
+  }
+  updateStoreUI();
+  updateBanner();
+}
+
+function checkConveyorPause(wasActive) {
+  if (isConveyorFull(conveyorBoxes.length) && !conveyorPaused) {
+    conveyorPaused = true;
+    resumePlayingAfterConveyor = resumePlayingAfterConveyor || !!wasActive;
+    playing = false;
+    autoSwapTimer = -1;
+    $('play').textContent = 'Play';
+    addLog('-', `Conveyor full (${conveyorBoxes.length} > ${CONVEYOR.maxBeforePause} boxes) — machine auto-paused until operator collects boxes.`, true);
+    updateStoreUI();
+    updateBanner();
+  }
+}
+
+function collectConveyorBox(boxNum = null, source = 'Operator') {
+  if (!conveyorBoxes.length) return;
+  const idx = boxNum == null ? 0 : conveyorBoxes.findIndex(b => b.num === boxNum);
+  if (idx < 0) return;
+  const [removed] = conveyorBoxes.splice(idx, 1);
+  scene.removeConveyorBox(removed.num);
+  coins += 1;
+  addLog('-', `${source}: Collected Box #${removed.num} (+1 coin → ${coins} coins, ${conveyorBoxes.length}/${CONVEYOR.maxBeforePause} on belt).`);
+
+  if (conveyorPaused && !isConveyorFull(conveyorBoxes.length)) {
+    conveyorPaused = false;
+    addLog('-', `Conveyor cleared (${conveyorBoxes.length} ≤ ${CONVEYOR.maxBeforePause}) — resuming operation automatically.`);
+    if (!eStop && activeBoxPresent) {
+      if (mode === 'boxFull' && autoSwap && cycle.missing.length === 0) {
+        resumeAfterSwap = true;
+        autoSwapTimer = 0.25;
+      } else if (resumePlayingAfterConveyor && (mode === 'idle' || mode === 'filling')) {
+        playing = true;
+        mode = 'filling';
+        $('play').textContent = 'Pause';
+      }
+    }
+    resumePlayingAfterConveyor = false;
+  }
+  updateStoreUI();
+  updateBanner();
+}
+
+function triggerReplaceBox(source = '3D Console', autoResume = false) {
+  if (mode !== 'boxFull' || eStop || conveyorPaused) return;
+  mode = 'swapping';
+  swapRefillLift = false;
+  swapDuration = BOX_CLAMP.swapDuration;
+  swapElapsed = 0;
+  swapCommitted = false;
+  swapHasNextBox = boxStock > 0;
+  autoSwapTimer = -1;
+  if (autoResume) resumeAfterSwap = true;
+  addLog('-', `${source}: Pushing completed box #${boxesDone + 1} onto conveyor${swapHasNextBox ? ' & lifting next box' : ' (box store empty!)'}`);
+  updateBanner();
+}
+
+// Timeline controls
+function togglePlay() {
+  if (mode === 'swapping' || mode === 'storeEmpty' || !activeBoxPresent || eStop || conveyorPaused) return;
+  if (mode === 'boxFull') {
+    t = 0;
+    lastLoggedEventIdx = -1;
+    mode = 'filling';
+  }
+  playing = !playing;
+  resumeAfterSwap = playing;
+  if (playing) mode = 'filling';
+  else if (mode === 'filling') mode = 'idle';
+  $('play').textContent = playing ? 'Pause' : 'Play';
+  updateBanner();
+}
+
+$('play').addEventListener('click', togglePlay);
+$('nextStep').addEventListener('click', () => {
+  if (mode === 'swapping') return;
+  const next = cycle.events.find(e => e.t > t + 0.01);
+  if (next) seekTo(next.t);
+});
+$('speed').addEventListener('change', e => { speed = parseFloat(e.target.value); });
+$('scrub').addEventListener('input', e => {
+  if (mode === 'swapping') return;
+  playing = false;
+  $('play').textContent = 'Play';
+  seekTo((parseFloat(e.target.value) / 1000) * cycle.duration);
+});
+
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space' && !['INPUT', 'SELECT', 'BUTTON'].includes(document.activeElement.tagName)) {
+    e.preventDefault();
+    togglePlay();
+  }
+});
+
+// Click-to-inspect in 3D view
+let downXY = null;
+canvas.addEventListener('pointerdown', e => { downXY = [e.clientX, e.clientY]; });
+canvas.addEventListener('pointerup', e => {
+  if (!downXY) return;
+  if (Math.hypot(e.clientX - downXY[0], e.clientY - downXY[1]) > 5) return;
+  const hit = scene.pick(e.clientX, e.clientY);
+  if (hit) {
+    selectedPart = hit;
+    if (hit.action === 'estop') {
+      toggleEstop('3D Console');
+    } else if (hit.action === 'start') {
+      if (!eStop && !playing && mode !== 'swapping') { togglePlay(); addLog('-', '3D Console: START pressed'); }
+    } else if (hit.action === 'stop') {
+      if (playing) { togglePlay(); addLog('-', '3D Console: STOP pressed'); }
+    } else if (hit.action === 'reset') {
+      if (eStop) toggleEstop('3D Console RESET');
+      else if (mode === 'boxFull') triggerReplaceBox('3D Console');
+    } else if (hit.action === 'mode') {
+      toggleAutoSwap('3D Console');
+    } else if (hit.action === 'collectBox') {
+      collectConveyorBox(hit.boxNumber, '3D Coin');
+    } else if (hit.action === 'refillTray' && hit.trayColor) {
+      refillSingleTrayWithCoin(hit.trayColor, '3D ♻');
+    } else if (hit.action === 'refillStore') {
+      refillBoxStore('3D ♻');
+    }
+    document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === 'part'));
+    document.querySelectorAll('.tab').forEach(tb => tb.classList.toggle('on', tb.id === 'tab-part'));
+    updatePartPanel(stateAt(cycle, t));
+  }
+});
+
+// Live updates when pattern.html saves a new pattern
+onPatternChange(newP => {
+  if (mode === 'idle' && t === 0) {
+    activePattern = clonePattern(newP);
+    pendingPattern = null;
+    rebuildCycle();
+    addLog('-', 'Box pattern updated from editor (applied now)');
+  } else {
+    pendingPattern = clonePattern(newP);
+    addLog('-', 'New box pattern saved (will apply to the next box)');
+    updateBanner();
+  }
+});
+
+window.addEventListener('resize', () => scene.resize());
+
+// Initial setup + optional URL params (?t=2.5&cam=Top&work=1&tab=boxes&demoBoxes=3&allBlue=1)
+const qp = new URLSearchParams(location.search);
+if (qp.get('allBlue') === '1') {
+  activePattern = [['blue', 'blue', 'blue'], ['blue', 'blue', 'blue'], ['blue', 'blue', 'blue']];
+}
+rebuildCycle(true);
+renderBoxesTab();
+const initCounts = COLORS.map(c => `${c}:${countTrayStock(trays, c)}`).join(', ');
+addLog('-', `Station ready. Trays loaded (${initCounts}).`);
+
+if (qp.has('demoBoxes')) {
+  const n = Math.min(5, Math.max(0, parseInt(qp.get('demoBoxes'), 10) || 0));
+  const samples = [PRESETS['Four colours'], PRESETS['Checkerboard'], PRESETS['Diagonal'], PRESETS['Rows by colour'], PRESETS['Columns']];
+  for (let i = 0; i < n; i++) recordCompletedBox(samples[i % samples.length], 17.5 + i * 1.1, true);
+  checkConveyorPause(false);
+}
+if (qp.has('cam') && CAMERA_PRESETS[qp.get('cam')]) scene.setCameraPreset(qp.get('cam'));
+if (qp.get('work') === '1') { showWorkspace = true; $('tWork')?.classList.add('on'); scene.setWorkspaceVisible(true); }
+if (qp.get('door') === '0') { cabinetDoorVisible = false; if ($('tDoor')) { $('tDoor').classList.add('on'); $('tDoor').textContent = 'Show cabinet door'; } scene.setCabinetDoorVisible(false); }
+if (qp.get('estop') === '1') { toggleEstop('Demo'); }
+if (qp.get('auto') === '1') { autoSwap = true; }
+if (qp.has('coins')) { coins = Math.max(0, parseInt(qp.get('coins'), 10) || 0); }
+updateStoreUI();
+updateBanner();
+if (qp.has('tab')) {
+  setSideOpen(true);
+  const target = qp.get('tab');
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === target));
+  document.querySelectorAll('.tab').forEach(tb => tb.classList.toggle('on', tb.id === 'tab-' + target));
+}
+if (qp.has('t')) {
+  const v = qp.get('t') === 'end' ? cycle.duration : parseFloat(qp.get('t'));
+  if (Number.isFinite(v)) seekTo(v);
+}
+
+// Main animation loop
+let last = performance.now();
+function tick(now) {
+  requestAnimationFrame(tick);
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+
+  let swapProgress = -1;
+  if (mode === 'swapping') {
+    swapElapsed += dt;
+    swapProgress = Math.min(swapElapsed / swapDuration, 1);
+    if (!swapRefillLift && !swapCommitted && swapProgress >= 0.5) {
+      swapCommitted = true;
+      recordCompletedBox(filledGridFromCycle(cycle), activeBoxAccumTime + cycle.duration);
+    }
+    if (swapElapsed >= swapDuration) {
+      activeBoxPreFilled = [];
+      activeBoxAccumTime = 0;
+      if (swapRefillLift) {
+        boxStock = Math.max(0, boxStock - 1);
+        activeBoxPresent = true;
+        swapRefillLift = false;
+        mode = resumeAfterSwap ? 'filling' : 'idle';
+        playing = resumeAfterSwap && !eStop;
+        $('play').textContent = playing ? 'Pause' : 'Play';
+        rebuildCycle();
+        addLog('-', `Empty box pushed up from store & clamped (${boxStock}/${BOX_STORE.capacity} left)`);
+      } else {
+        trays = cycle.traysAfter;
+        if (pendingPattern) {
+          activePattern = pendingPattern;
+          pendingPattern = null;
+        }
+        if (swapHasNextBox) {
+          boxStock = Math.max(0, boxStock - 1);
+          activeBoxPresent = true;
+          const wantResume = resumeAfterSwap && !eStop;
+          if (isConveyorFull(conveyorBoxes.length)) {
+            mode = 'idle';
+            playing = false;
+            $('play').textContent = 'Play';
+            rebuildCycle();
+            addLog('-', `Empty box #${boxesDone + 1} pushed up & barrier closed (${boxStock}/${BOX_STORE.capacity} left)`);
+            checkConveyorPause(wantResume);
+          } else {
+            mode = wantResume ? 'filling' : 'idle';
+            playing = wantResume;
+            $('play').textContent = playing ? 'Pause' : 'Play';
+            rebuildCycle();
+            addLog('-', `Empty box #${boxesDone + 1} pushed up & barrier closed (${boxStock}/${BOX_STORE.capacity} left)`);
+          }
+        } else {
+          activeBoxPresent = false;
+          mode = 'storeEmpty';
+          playing = false;
+          $('play').textContent = 'Play';
+          rebuildCycle();
+          addLog('-', 'Under-table box store is empty! Click "Refill store" to reload 8 empty boxes.', true);
+        }
+      }
+      swapProgress = -1;
+      updateStoreUI();
+      updateBanner();
+    }
+  } else if (mode === 'boxFull' && autoSwap && !eStop && !conveyorPaused && cycle.missing.length === 0 && autoSwapTimer >= 0) {
+    autoSwapTimer -= dt;
+    if (autoSwapTimer <= 0) {
+      autoSwapTimer = -1;
+      triggerReplaceBox('Auto', true);
+    }
+  } else if (playing && !conveyorPaused) {
+    t += dt * speed;
+    while (lastLoggedEventIdx + 1 < cycle.events.length && cycle.events[lastLoggedEventIdx + 1].t <= t) {
+      lastLoggedEventIdx++;
+      const ev = cycle.events[lastLoggedEventIdx];
+      addLog(ev.robot, ev.text, ev.warn);
+    }
+    if (t >= cycle.duration) {
+      t = cycle.duration;
+      playing = false;
+      mode = 'boxFull';
+      $('play').textContent = 'Play';
+      if (autoSwap && !eStop && cycle.missing.length === 0) {
+        autoSwapTimer = 0.35;
+        resumeAfterSwap = true;
+      }
+      updateBanner();
+    }
+    updateTimelineUI();
+    highlightSequence();
+  }
+
+  // Conveyor belt runs ONLY while boxes are actively traveling to their slots (stops once settled)
+  const { moving: beltMoving } = stepConveyorBoxes(conveyorBoxes, eStop ? 0 : dt);
+  scene.updateConveyor(conveyorBoxes, eStop ? 0 : dt, {
+    beltRunning: !eStop && beltMoving,
+    blocked: isConveyorFull(conveyorBoxes.length),
+    timeSec: now / 1000,
+  });
+
+  const st = stateAt(cycle, t);
+  const emptyTrays = {};
+  for (const c of COLORS) {
+    const list = cycle.traysBefore[c] || [];
+    let rem = list.filter(p => p.present).length;
+    for (const p of st.pieces) if (p.color === c && p.where !== 'tray') rem--;
+    emptyTrays[c] = rem === 0;
+  }
+  scene.applyState(cycle, st, {
+    air: airView,
+    swapProgress,
+    mode,
+    playing,
+    eStop,
+    timeSec: now / 1000,
+    autoSwap,
+    conveyorPaused,
+    boxStock,
+    emptyTrays,
+    hasActiveBox: activeBoxPresent,
+    hasNextBox: swapHasNextBox,
+    refillLift: swapRefillLift,
+  });
+  updateRobotsPanel(st);
+  updatePartPanel(st);
+  scene.render();
+}
+requestAnimationFrame(tick);
