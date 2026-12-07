@@ -1,6 +1,7 @@
-// 3D station scene: table, large trays (30..45 random chocolates), 3x3 box,
-// 4 biglide robots, completed-boxes output shelf, camera presets, workspace overlay,
-// explode view, and box-swap animation.
+// 3D station scene: single 2-arm sorting table matching 2.png with large trays
+// (30..45 random chocolates), central 3x3 box, 2 biglide robots, output conveyor,
+// industrial controllers & operator console, camera presets, workspace overlay,
+// explode view, and pneumatic box-swap animation.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import {
@@ -8,9 +9,11 @@ import {
   BOX, BOX_ZONE_RADIUS, CONVEYOR, BOX_STORE, ROBOTS, RAIL_HALF_LENGTH,
 } from './config.js';
 import { slotXY } from './sequencer.js';
-import { ChocoRobot, P, makeLabel } from './robot.js';
+import { ChocoRobot, P } from './robot.js';
 import { IndustrialCell } from './industrial.js';
 import { BoxHandlingSystem, computeBoxSwapState } from './box-handling.js';
+import { FactoryEnvironment } from './factory-env.js';
+import { HumanViewController } from './human-view.js';
 
 export const CAMERA_PRESETS = {
   Iso:      { pos: [0, 1450, 1950], target: [0, 110, 90] },
@@ -20,7 +23,7 @@ export const CAMERA_PRESETS = {
   BoxStore: { pos: [520, 260, 760], target: [0, -140, -60] },
   Conveyor: { pos: [-160, 560, 1280], target: [-160, 30, -CONVEYOR.y] },
   Console:  { pos: [880, 360, 1120], target: [720, 60, -CONVEYOR.y + 30] },
-  Cabinet:  { pos: [-540, -240, 840], target: [-540, -300, 150] },
+  Cabinet:  { pos: [-240, -200, -1250], target: [0, -300, -460] },
 };
 
 function tag(mesh, info) { mesh.userData.info = info; return mesh; }
@@ -137,7 +140,7 @@ function makeChocolate(color, idx) {
   base.position.y = CHOC.height * 0.325;
   const cap = new THREE.Mesh(new THREE.CylinderGeometry(CHOC.diameter * 0.38, CHOC.diameter * 0.48, CHOC.height * 0.38, 16), topMat);
   cap.position.y = CHOC.height * 0.82;
-  const info = { title: `${color} chocolate #${idx + 1}`, text: `Round praline (Ø ${CHOC.diameter} mm × ${CHOC.height} mm), pickable by any of the 4 robots.` };
+  const info = { title: `${color} chocolate #${idx + 1}`, text: `Round praline (Ø ${CHOC.diameter} mm × ${CHOC.height} mm), pickable by the 2 biglide arms.` };
   tag(base, info); tag(cap, info);
   g.add(base, cap);
   return g;
@@ -180,32 +183,53 @@ export function makeBoxGroup(customInfo = null) {
 }
 
 export class StationScene {
-  constructor(canvas) {
+  constructor(canvas, opts = {}) {
     this.canvas = canvas;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0f141c);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
 
-    this.camera = new THREE.PerspectiveCamera(42, 1, 10, 14000);
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x161d26);
+    this.scene.fog = new THREE.FogExp2(0x161d26, 0.000048);
+
+    this.camera = new THREE.PerspectiveCamera(46, 1, 10, 22000);
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
-    this.controls.maxDistance = 5500;
+    this.controls.maxDistance = 5800;
     this.controls.minDistance = 220;
 
-    this.hemiLight = new THREE.HemisphereLight(0xdbe8ff, 0x262c38, 0.95);
+    this.humanView = new HumanViewController(this.camera, canvas, locked => {
+      opts.onPointerLockChange?.(locked);
+    });
+
+    this.hemiLight = new THREE.HemisphereLight(0xeef5ff, 0x384152, 0.92);
     this.scene.add(this.hemiLight);
-    this.dirLight = new THREE.DirectionalLight(0xffffff, 1.0);
-    this.dirLight.position.set(900, 1900, 1200);
+    this.dirLight = new THREE.DirectionalLight(0xfff9f0, 1.18);
+    this.dirLight.position.set(1400, 3200, 1900);
+    this.dirLight.castShadow = true;
+    this.dirLight.shadow.mapSize.set(2048, 2048);
+    this.dirLight.shadow.camera.near = 500;
+    this.dirLight.shadow.camera.far = 8500;
+    const sc = 2600;
+    this.dirLight.shadow.camera.left = -sc;
+    this.dirLight.shadow.camera.right = sc;
+    this.dirLight.shadow.camera.top = sc;
+    this.dirLight.shadow.camera.bottom = -sc;
+    this.dirLight.shadow.bias = -0.0005;
     this.scene.add(this.dirLight);
-    this.fillLight = new THREE.DirectionalLight(0x88aadd, 0.35);
-    this.fillLight.position.set(-1000, 800, -900);
+
+    this.fillLight = new THREE.DirectionalLight(0x9ec5fe, 0.42);
+    this.fillLight.position.set(-1600, 1800, -1500);
     this.scene.add(this.fillLight);
 
-    this.grid = new THREE.GridHelper(5200, 52, 0x222c3a, 0x18202c);
-    this.grid.position.y = -TABLE.legHeight;
-    this.scene.add(this.grid);
+    // Realistic industrial factory hall surrounding the sorting cell
+    this.factoryEnv = new FactoryEnvironment();
+    this.scene.add(this.factoryEnv.group);
 
     this._buildTable();
     this._buildTrays();
@@ -216,7 +240,7 @@ export class StationScene {
     this.industrial = new IndustrialCell();
     this.scene.add(this.industrial.group);
 
-    // Under-table box store, push-up lifter & tabletop [] clamping/pusher cylinders
+    // Under-table box store, push-up lifter & tabletop clamping/pusher cylinders
     this.boxHandling = new BoxHandlingSystem(makeBoxGroup);
     this.scene.add(this.boxHandling.group);
 
@@ -228,7 +252,7 @@ export class StationScene {
     this.boxGroup.add(this.preFilledGroup);
     this.scene.add(this.boxGroup);
 
-    // 4 robots
+    // 2 robots (R1 top, R2 bottom)
     this.robots = {};
     for (const def of ROBOTS) {
       const rb = new ChocoRobot(def);
@@ -251,17 +275,30 @@ export class StationScene {
     }
 
     this._buildWorkspaceOverlay();
+    this._enableStationShadows();
     this.setCameraPreset('Iso');
     this.resize();
+  }
+
+  _enableStationShadows() {
+    const groups = [this.traysGroup, this.conveyorGroup, this.industrial.group, this.boxHandling.group, this.boxGroup, this.chocGroup];
+    for (const rb of Object.values(this.robots)) groups.push(rb.group);
+    for (const grp of groups) {
+      grp.traverse(obj => {
+        if (obj.isMesh) {
+          obj.castShadow = true;
+          obj.receiveShadow = true;
+        }
+      });
+    }
   }
 
   _buildTable() {
     const g = new THREE.Group();
     const topMat = new THREE.MeshStandardMaterial({ color: 0x232a36, roughness: 0.75, metalness: 0.15 });
     const frameMat = new THREE.MeshStandardMaterial({ color: 0x323b49, roughness: 0.5, metalness: 0.5 });
-    const tableInfo = { title: 'Workstation table', text: `Main sorting table (${TABLE.length} × ${TABLE.width} mm) with central ${BOX_STORE.aperture}×${BOX_STORE.aperture} mm box-feed aperture.` };
+    const tableInfo = { title: 'Workstation table', text: `2-arm sorting table (${TABLE.length} × ${TABLE.width} mm) with central ${BOX_STORE.aperture}×${BOX_STORE.aperture} mm box-feed aperture.` };
 
-    // Build flat tabletop from 4 clean slabs around the central box chute aperture
     const T = TABLE.thickness;
     const halfL = TABLE.length / 2;
     const halfW = TABLE.width / 2;
@@ -275,11 +312,12 @@ export class StationScene {
     for (const [w, d, cx, cy] of slabs) {
       const m = new THREE.Mesh(new THREE.BoxGeometry(w, T, d), topMat);
       m.position.copy(P(cx, cy, -T / 2));
+      m.castShadow = true;
+      m.receiveShadow = true;
       tag(m, tableInfo);
       g.add(m);
     }
 
-    // Machined steel collar framing the central box chute opening
     const rimT = 6;
     const ap = BOX_STORE.aperture;
     for (const [w, d, cx, cy] of [
@@ -294,14 +332,14 @@ export class StationScene {
       g.add(rim);
     }
 
-    // Rail outrigger beams
-    for (const ry of [470, 400, -400, -470]) {
+    // Rail outrigger beams derived from ROBOTS (2 rails: +435 and -435)
+    const railYs = [...new Set(ROBOTS.map(r => r.railY))];
+    for (const ry of railYs) {
       const beam = new THREE.Mesh(new THREE.BoxGeometry(RAIL_HALF_LENGTH * 2 + 80, 36, 44), frameMat);
       beam.position.copy(P(0, ry, -18));
       g.add(beam);
     }
 
-    // 4 legs
     for (const lx of [-950, 950]) for (const lz of [-430, 430]) {
       const leg = new THREE.Mesh(new THREE.BoxGeometry(55, TABLE.legHeight - TABLE.thickness, 55), frameMat);
       leg.position.set(lx, -TABLE.thickness - (TABLE.legHeight - TABLE.thickness) / 2, lz);
@@ -323,11 +361,6 @@ export class StationScene {
       tag(floor, info);
       tg.add(floor);
 
-      const lbl = makeLabel(color.toUpperCase(), COLOR_HEX[color]);
-      lbl.scale.set(110, 28, 1);
-      lbl.position.set(0, 32, sy / 2 + 24);
-      tg.add(lbl);
-
       tg.position.copy(P(TRAY_X[color], 0, 0));
       this.traysGroup.add(tg);
     }
@@ -336,14 +369,14 @@ export class StationScene {
 
   _buildConveyor() {
     this.conveyorGroup = new THREE.Group();
-    this.conveyorMeshes = new Map(); // boxNumber -> THREE.Group
+    this.conveyorMeshes = new Map();
     this.beltSlats = [];
     this.convRollers = [];
     this.beltOffset = 0;
 
-    const len = CONVEYOR.xMax - CONVEYOR.xMin; // 820 mm
-    const midX = (CONVEYOR.xMin + CONVEYOR.xMax) / 2; // -170 mm
-    const W = CONVEYOR.width; // 190 mm
+    const len = CONVEYOR.xMax - CONVEYOR.xMin;
+    const midX = (CONVEYOR.xMin + CONVEYOR.xMax) / 2;
+    const W = CONVEYOR.width;
     const beltW = W - 26;
     const cy = CONVEYOR.y;
 
@@ -357,16 +390,14 @@ export class StationScene {
 
     const convInfo = {
       title: 'Output Conveyor Belt',
-      text: `Motorized belt conveyor carrying filled boxes to the operator collection end. Click any box on the belt (or "Collect box") to collect it. Machine auto-pauses if > ${CONVEYOR.maxBeforePause} boxes accumulate.`,
+      text: `Motorized belt conveyor carrying filled boxes to the operator collection end. Click any rotating coin on the belt to collect it. Machine auto-pauses if > ${CONVEYOR.maxBeforePause} boxes accumulate.`,
     };
 
-    // Main belt bed (top flush at h = 0)
     const bed = new THREE.Mesh(new THREE.BoxGeometry(len, 28, beltW), beltMat);
     bed.position.copy(P(midX, cy, -14));
     tag(bed, convInfo);
     this.conveyorGroup.add(bed);
 
-    // Extruded aluminium side frame rails
     for (const sy of [-W / 2 + 6, W / 2 - 6]) {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(len + 16, 42, 12), frameMat);
       rail.position.copy(P(midX, cy + sy, -17));
@@ -374,7 +405,6 @@ export class StationScene {
       this.conveyorGroup.add(rail);
     }
 
-    // Animated belt slats scrolling toward -X (operator collection end)
     this.beltPitch = 48;
     const slatCount = Math.floor(len / this.beltPitch);
     for (let i = 0; i < slatCount; i++) {
@@ -384,7 +414,6 @@ export class StationScene {
       this.conveyorGroup.add(slat);
     }
 
-    // Rotating drive (left) and idler (right) rollers
     for (const rx of [CONVEYOR.xMin, CONVEYOR.xMax]) {
       const roller = new THREE.Mesh(new THREE.CylinderGeometry(16, 16, beltW + 4, 16), rollerMat);
       roller.rotation.x = Math.PI / 2;
@@ -395,20 +424,17 @@ export class StationScene {
       this.conveyorGroup.add(roller);
     }
 
-    // Drive gearmotor on left discharge end
     const motor = new THREE.Mesh(new THREE.CylinderGeometry(24, 24, 72, 16), motorMat);
     motor.rotation.x = Math.PI / 2;
     motor.position.copy(P(CONVEYOR.xMin - 8, cy - W / 2 - 42, -16));
     tag(motor, { title: 'Conveyor Drive Motor', text: '24 V DC brushless gearmotor driving the output belt toward the operator collection end.' });
     this.conveyorGroup.add(motor);
 
-    // Yellow end-stop bumper at the operator collection end
     const bumper = new THREE.Mesh(new THREE.BoxGeometry(10, 26, beltW - 8), yellowMat);
     bumper.position.copy(P(CONVEYOR.xMin + 14, cy, 13));
     tag(bumper, convInfo);
     this.conveyorGroup.add(bumper);
 
-    // 4 steel support legs down to the floor
     const legH = TABLE.legHeight - 36;
     for (const lx of [CONVEYOR.xMin + 55, CONVEYOR.xMax - 55]) {
       for (const sy of [-W / 2 + 16, W / 2 - 16]) {
@@ -418,13 +444,11 @@ export class StationScene {
       }
     }
 
-    // Transition bridge plate between front edge of table (y = -500) and conveyor belt (y = -525)
     const bridge = new THREE.Mesh(new THREE.BoxGeometry(180, 12, 42), frameMat);
     bridge.position.copy(P(0, -514, -6));
     tag(bridge, convInfo);
     this.conveyorGroup.add(bridge);
 
-    // Photoelectric conveyor-full accumulation sensor (B6)
     const sensBody = new THREE.Mesh(new THREE.BoxGeometry(20, 22, 16), yellowMat);
     sensBody.position.copy(P(45, cy - W / 2 - 6, 14));
     tag(sensBody, {
@@ -435,11 +459,6 @@ export class StationScene {
     const sensLed = new THREE.Mesh(new THREE.BoxGeometry(10, 8, 8), this.convSensorLedMat);
     sensLed.position.copy(P(45, cy - W / 2 - 6, 28));
     this.conveyorGroup.add(sensBody, sensLed);
-
-    const lbl = makeLabel('OUTPUT CONVEYOR · CLICK ROTATING COIN TO COLLECT', 0x22c55e);
-    lbl.scale.set(360, 32, 1);
-    lbl.position.copy(P(midX, cy - 122, 22));
-    this.conveyorGroup.add(lbl);
 
     this.scene.add(this.conveyorGroup);
   }
@@ -476,7 +495,6 @@ export class StationScene {
     this.scene.add(this.recycleGroup);
   }
 
-  /** Spawn a completed 3x3 box with its chocolates & rotating golden coin onto the conveyor belt. */
   addConveyorBox(boxNumber, filledGrid, startX = 0) {
     const counts = { red: 0, blue: 0, green: 0, purple: 0 };
     let total = 0;
@@ -499,11 +517,6 @@ export class StationScene {
       m.position.set(xy.x, BOX.floor, -xy.y);
       g.add(m);
     }
-    const tagLbl = makeLabel(`#${boxNumber}`, 0xd4b483);
-    tagLbl.scale.set(70, 22, 1);
-    tagLbl.position.set(0, 44, 0);
-    g.add(tagLbl);
-
     const coin = makeCoinMesh(boxNumber);
     g.add(coin);
 
@@ -535,7 +548,7 @@ export class StationScene {
       this.beltOffset = (this.beltOffset + dt * CONVEYOR.beltSpeed) % this.beltPitch;
       const len = CONVEYOR.xMax - CONVEYOR.xMin;
       for (let i = 0; i < this.beltSlats.length; i++) {
-        let sx = CONVEYOR.xMax - ((i * this.beltPitch + this.beltOffset) % len);
+        const sx = CONVEYOR.xMax - ((i * this.beltPitch + this.beltOffset) % len);
         this.beltSlats[i].position.x = sx;
       }
       const dAng = (dt * CONVEYOR.beltSpeed) / 16;
@@ -555,7 +568,7 @@ export class StationScene {
     ring.position.set(0, 6, 0);
     this.overlay.add(ring);
 
-    // 4 quadrant workspace rectangles matching 2.png
+    // 2 full-width overlapping workspaces (green top, red bottom) matching 2.png
     ROBOTS.forEach((r, idx) => {
       const q = r.quadrant;
       const yLift = 8 + idx * 3;
@@ -593,9 +606,30 @@ export class StationScene {
 
   setWorkspaceVisible(v) { this.overlay.visible = v; }
   setCabinetDoorVisible(v) { this.industrial.setCabinetDoorVisible(v); }
+  setCabinetDoorOpen(open) { this.industrial.setCabinetDoorOpen(open); }
+  triggerConsoleButton(name) { this.industrial.triggerButtonPress(name); }
   setRobotVisible(robotId, v) {
     if (this.robots[robotId]) this.robots[robotId].group.visible = !!v;
   }
+
+  setHumanView(enabled) {
+    if (enabled) {
+      this.controls.enabled = false;
+      this.camera.fov = 60;
+      this.camera.updateProjectionMatrix();
+      this.humanView.enable(true);
+    } else {
+      this.humanView.disable();
+      this.camera.fov = 46;
+      this.camera.updateProjectionMatrix();
+      this.controls.enabled = true;
+      this.setCameraPreset('Iso');
+    }
+  }
+
+  isHumanView() { return this.humanView.enabled; }
+  isPointerLocked() { return this.humanView.isLocked; }
+  requestPointerLock() { this.humanView.requestPointerLock(); }
 
   _syncPreFilled(preFilled) {
     const list = preFilled || [];
@@ -622,6 +656,12 @@ export class StationScene {
   }
 
   setCameraPreset(name) {
+    if (this.humanView.enabled) {
+      this.humanView.disable();
+      this.camera.fov = 46;
+      this.camera.updateProjectionMatrix();
+      this.controls.enabled = true;
+    }
     const p = CAMERA_PRESETS[name] || CAMERA_PRESETS.Iso;
     this.camera.position.set(...p.pos);
     this.controls.target.set(...p.target);
@@ -637,11 +677,11 @@ export class StationScene {
       playing: !!opts.playing,
       eStop: !!opts.eStop,
       timeSec: opts.timeSec || 0,
+      dt: opts.dt || 0,
       autoSwap: !!opts.autoSwap,
       conveyorPaused: !!opts.conveyorPaused,
     });
 
-    // Pneumatic box-handling state: under-table lifter + opposing [] clamping/ejector cylinders
     const sw = computeBoxSwapState(opts.swapProgress ?? -1, {
       stock: opts.boxStock ?? BOX_STORE.capacity,
       hasActiveBox: opts.hasActiveBox ?? true,
@@ -652,7 +692,6 @@ export class StationScene {
     this.boxGroup.position.copy(P(sw.boxX, sw.boxY, sw.boxH));
     this.boxHandling.apply(sw, { air: opts.air !== false, stock: opts.boxStock ?? BOX_STORE.capacity });
 
-    // Show flat non-rotating ♻ symbols directly on strictly empty trays and empty box store
     const emptyTrays = opts.emptyTrays || {};
     for (const color of COLORS) {
       this.trayRecycleMarkers[color].visible = !!emptyTrays[color];
@@ -660,8 +699,6 @@ export class StationScene {
     const storeEmpty = (opts.boxStock ?? BOX_STORE.capacity) === 0;
     this.storeRecycleMarker.visible = storeEmpty;
     if (storeEmpty) {
-      // If the final box is still on the table, place ♻ cleanly beside it on the open tabletop;
-      // once the box opening is empty, center ♻ right over the empty chute.
       const hasBox = opts.hasActiveBox ?? true;
       this.storeRecycleMarker.position.copy(hasBox ? P(-145, 0, 4) : P(0, 0, 6));
     }
@@ -671,7 +708,6 @@ export class StationScene {
     this._syncPreFilled(cycle.preFilled);
     this.preFilledGroup.visible = !hideBoxPieces;
 
-    // Position all chocolates (hidden if not in current random tray count)
     const pieceById = new Map(st.pieces.map(p => [p.id, p]));
     for (const color of COLORS) {
       const trayList = cycle.traysBefore[color] || [];
@@ -702,13 +738,9 @@ export class StationScene {
     }
   }
 
-  pick(clientX, clientY) {
-    const rect = this.canvas.getBoundingClientRect();
-    const ndc = new THREE.Vector2(
-      ((clientX - rect.left) / rect.width) * 2 - 1,
-      -((clientY - rect.top) / rect.height) * 2 + 1
-    );
+  _pickFromNDC(ndc, maxDistance = Infinity) {
     const rc = new THREE.Raycaster();
+    rc.far = maxDistance;
     rc.setFromCamera(ndc, this.camera);
     const hits = rc.intersectObjects(this.scene.children, true);
     for (const h of hits) {
@@ -722,6 +754,7 @@ export class StationScene {
         return {
           info: h.object.userData.info,
           robotId,
+          distance: h.distance,
           action: h.object.userData.action || null,
           boxNumber: h.object.userData.boxNumber ?? null,
           trayColor: h.object.userData.trayColor ?? null,
@@ -731,30 +764,31 @@ export class StationScene {
     return null;
   }
 
+  pick(clientX, clientY, maxDistance = Infinity) {
+    const rect = this.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1
+    );
+    return this._pickFromNDC(ndc, maxDistance);
+  }
+
+  pickCenter(maxDistance = 2400) {
+    return this._pickFromNDC(new THREE.Vector2(0, 0), maxDistance);
+  }
+
   setTheme(theme) {
     const isLight = theme === 'light';
-    this.scene.background = new THREE.Color(isLight ? 0xdce4ef : 0x0f141c);
-    this.hemiLight.color.setHex(isLight ? 0xffffff : 0xdbe8ff);
-    this.hemiLight.groundColor.setHex(isLight ? 0x94a3b8 : 0x262c38);
-    this.hemiLight.intensity = isLight ? 1.15 : 0.95;
-    this.dirLight.intensity = isLight ? 1.1 : 1.0;
-    this.fillLight.color.setHex(isLight ? 0xdbeafe : 0x88aadd);
-    this.fillLight.intensity = isLight ? 0.45 : 0.35;
-
-    if (this.grid) {
-      this.scene.remove(this.grid);
-      this.grid.geometry.dispose();
-      if (Array.isArray(this.grid.material)) this.grid.material.forEach(m => m.dispose());
-      else this.grid.material.dispose();
-    }
-    this.grid = new THREE.GridHelper(
-      5200,
-      52,
-      isLight ? 0x94a3b8 : 0x222c3a,
-      isLight ? 0xc2cddb : 0x18202c
-    );
-    this.grid.position.y = -TABLE.legHeight;
-    this.scene.add(this.grid);
+    const bgHex = isLight ? 0xcfd9e6 : 0x161d26;
+    this.scene.background = new THREE.Color(bgHex);
+    this.scene.fog = new THREE.FogExp2(bgHex, isLight ? 0.000032 : 0.000048);
+    this.hemiLight.color.setHex(isLight ? 0xffffff : 0xeef5ff);
+    this.hemiLight.groundColor.setHex(isLight ? 0x94a3b8 : 0x384152);
+    this.hemiLight.intensity = isLight ? 1.15 : 0.92;
+    this.dirLight.intensity = isLight ? 1.25 : 1.18;
+    this.fillLight.color.setHex(isLight ? 0xe0f2fe : 0x9ec5fe);
+    this.fillLight.intensity = isLight ? 0.5 : 0.42;
+    this.factoryEnv.setTheme(theme);
   }
 
   resize() {
@@ -766,8 +800,12 @@ export class StationScene {
     this.renderer.setSize(w, h, false);
   }
 
-  render() {
-    this.controls.update();
+  render(dt = 0) {
+    if (this.humanView.enabled) {
+      this.humanView.update(dt);
+    } else {
+      this.controls.update();
+    }
     this.renderer.render(this.scene, this.camera);
   }
 }

@@ -318,3 +318,25 @@ body.pattern-page { overflow: auto; }
 .presets-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .save-msg { color: var(--save-msg); font-size: 12px; min-height: 18px; margin-top: 8px; }
 .warn-msg { color: var(--warn-msg); font-size: 12px; margin-top: 6px; }
+
+/* Human View crosshair reticle & floating interaction prompt */
+#crosshair {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.88);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+  pointer-events: none; display: none; z-index: 5;
+  transition: transform .1s, border-color .1s;
+}
+#crosshair.on { display: block; }
+#crosshair.hit { border-color: #38bdf8; transform: translate(-50%, -50%) scale(1.25); }
+
+#interactPrompt {
+  position: absolute; left: 50%; top: calc(50% + 22px); transform: translateX(-50%);
+  background: rgba(15, 23, 42, 0.92); color: #f8fafc;
+  border: 1px solid rgba(56, 189, 248, 0.72); border-radius: 999px;
+  padding: 5px 12px; font-size: 12px; font-weight: 600; white-space: nowrap;
+  pointer-events: none; display: none; z-index: 5;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+#interactPrompt.on { display: block; }

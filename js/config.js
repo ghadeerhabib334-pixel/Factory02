@@ -94,20 +94,16 @@ export const RAIL_HALF_LENGTH = 1500;  // compact rails for 4-quadrant workspace
 export const CARRIAGE_LIMIT = 1460;
 export const MIN_SPREAD = 120;         // min distance between the two carriages of a robot (singularity guard)
 
-// 4 quadrant workspaces matching 2.png: each robot owns one quadrant (2 half-trays) + the central 3x3 box
+// 2-arm full-width workspaces matching 2.png:
+// R1 (top, green) owns y >= 0 across all 4 trays + central 3x3 box;
+// R2 (bottom, red) owns y < 0 across all 4 trays + central 3x3 box.
 export const ROBOTS = [
-  { id: 'R1', name: 'Robot 1 (top-left)',     accent: 0x56b85a, homeX: -600, railY:  470, h: 310, side: 'top',    rail: 'outer',
-    quadrant: { xMin: -900, xMax:  80, yMin: -65, yMax:  325 }, colors: ['red', 'blue'],     ySign:  1,
-    wait: { x: -200, y:  75 }, park: { x: -600, y:  240 } },
-  { id: 'R2', name: 'Robot 2 (top-right)',    accent: 0x4f8fe0, homeX:  600, railY:  400, h: 250, side: 'top',    rail: 'inner',
-    quadrant: { xMin:  -80, xMax: 900, yMin: -65, yMax:  325 }, colors: ['green', 'purple'], ySign:  1,
-    wait: { x:  200, y:  75 }, park: { x:  600, y:  240 } },
-  { id: 'R3', name: 'Robot 3 (bottom-left)',  accent: 0xe0524f, homeX: -600, railY: -400, h: 250, side: 'bottom', rail: 'inner',
-    quadrant: { xMin: -900, xMax:  80, yMin: -325, yMax:  65 }, colors: ['red', 'blue'],     ySign: -1,
-    wait: { x: -200, y: -75 }, park: { x: -600, y: -240 } },
-  { id: 'R4', name: 'Robot 4 (bottom-right)', accent: 0x9a62c9, homeX:  600, railY: -470, h: 310, side: 'bottom', rail: 'outer',
-    quadrant: { xMin:  -80, xMax: 900, yMin: -325, yMax:  65 }, colors: ['green', 'purple'], ySign: -1,
-    wait: { x:  200, y: -75 }, park: { x:  600, y: -240 } },
+  { id: 'R1', name: 'Robot 1 (top)',    accent: 0x56b85a, homeX: -600, railY:  435, h: 310, side: 'top',    rail: 'outer',
+    quadrant: { xMin: -900, xMax: 900, yMin: -65, yMax:  325 }, colors: ['red', 'blue', 'green', 'purple'], ySign:  1,
+    wait: { x: 0, y:  175 }, park: { x: 0, y:  240 } },
+  { id: 'R2', name: 'Robot 2 (bottom)', accent: 0xe0524f, homeX:  600, railY: -435, h: 250, side: 'bottom', rail: 'inner',
+    quadrant: { xMin: -900, xMax: 900, yMin: -325, yMax:  65 }, colors: ['red', 'blue', 'green', 'purple'], ySign: -1,
+    wait: { x: 0, y: -175 }, park: { x: 0, y: -240 } },
 ];
 
 export const MOTION = {

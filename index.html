@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>4-Robot Chocolate Box Sorting Station</title>
+<title>2-Robot Chocolate Box Sorting Station</title>
 <link rel="stylesheet" href="./css/app.css">
 <script>try{if(localStorage.getItem('chocosort-theme')==='light')document.documentElement.dataset.theme='light';}catch{}</script>
 <script type="importmap">
@@ -28,16 +28,19 @@
       <span class="badge">Boxes done: <b id="boxesDone">0</b></span>
       <span class="badge" title="Boxes currently on the output conveyor (auto-pauses when > 3)">Conveyor: <b id="conveyorCount">0/3</b></span>
       <span class="badge" title="Empty 3×3 boxes remaining in the under-table magazine">Store: <b id="boxStoreStock">8/8</b></span>
-      <button id="btnMode" title="Toggle AUTO / MANUAL box replacement (synced with the 3D console key selector)">Mode: MANUAL</button>
+      <button id="btnMode" class="on" title="Toggle AUTO / MANUAL box replacement (synced with the 3D console key selector)">Mode: AUTO</button>
       <button id="btnEstop" class="danger" title="Latch or release Emergency Stop (also clickable on the 3D console)">E-STOP</button>
       <button id="btnPattern" class="primary" title="Open the 3×3 box pattern editor in a new tab">Box pattern</button>
+      <button id="btnSound" class="on" title="Toggle subtle industrial sound effects">🔊 Sound</button>
       <button id="btnTheme" title="Switch to light mode">☀ Light</button>
     </div>
     <div id="miniPatternWrap">
       <div>Active pattern</div>
       <div id="miniPattern" class="mini-grid"></div>
     </div>
-    <div id="hint">drag = rotate, right-drag = pan, wheel = zoom, click = part info, space = play/pause</div>
+    <div id="crosshair" aria-hidden="true"></div>
+    <div id="interactPrompt" aria-live="polite"></div>
+    <div id="hint">drag = rotate, right-drag = pan, wheel = zoom, click = part info, space = play/pause, V = Human View</div>
     <div id="legend">
       <div><i class="sw vac"></i>vacuum ON</div>
       <div><i class="sw blow"></i>blow-off</div>

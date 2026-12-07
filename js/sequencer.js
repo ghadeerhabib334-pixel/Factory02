@@ -24,27 +24,27 @@ export function pieceBelongsToRobot(def, color, p) {
  * Returns true if `robotId` can be disabled without leaving any color used in `pattern`
  * without an enabled robot (preserving strict quadrant/color assignments).
  */
-export function canDisableRobot(robotId, pattern, enabledIds) {
+export function canDisableRobot(robotId, pattern, enabledIds, robotDefs = ROBOTS) {
   const enabledSet = enabledIds instanceof Set ? enabledIds : new Set(enabledIds);
-  const target = ROBOTS.find(r => r.id === robotId);
+  const target = robotDefs.find(r => r.id === robotId);
   if (!target) return false;
   const neededColors = new Set(pattern.flat().filter(Boolean));
   const relevant = target.colors.filter(c => neededColors.has(c));
   if (!relevant.length) return true;
-  const remaining = ROBOTS.filter(r => r.id !== robotId && enabledSet.has(r.id));
+  const remaining = robotDefs.filter(r => r.id !== robotId && enabledSet.has(r.id));
   return relevant.every(c => remaining.some(r => r.colors.includes(c)));
 }
 
 /** Generate 30..45 random non-overlapping chocolates for one tray, reachable by its quadrant robots. */
-export function fullSingleTray(color, rng = Math.random) {
+export function fullSingleTray(color, rng = Math.random, robotDefs = ROBOTS) {
   const halfX = TRAY.sizeX / 2 - TRAY.margin;
   const halfY = TRAY.sizeY / 2 - TRAY.margin;
   const minGap2 = TRAY.minGap * TRAY.minGap;
   const target = TRAY_COUNT.min + Math.floor(rng() * (TRAY_COUNT.max - TRAY_COUNT.min + 1));
   const list = [];
   const cx = TRAY_X[color];
-  const topRb = ROBOTS.find(r => r.colors.includes(color) && r.ySign > 0);
-  const botRb = ROBOTS.find(r => r.colors.includes(color) && r.ySign < 0);
+  const topRb = robotDefs.find(r => r.colors.includes(color) && r.ySign > 0);
+  const botRb = robotDefs.find(r => r.colors.includes(color) && r.ySign < 0);
   let tries = 0;
   while (list.length < target && tries < 10000) {
     tries++;
@@ -67,9 +67,9 @@ export function fullSingleTray(color, rng = Math.random) {
 }
 
 /** Generate 30..45 random non-overlapping chocolates per tray, reachable by their quadrant robot. */
-export function fullTrays(rng = Math.random) {
+export function fullTrays(rng = Math.random, robotDefs = ROBOTS) {
   const trays = {};
-  for (const color of COLORS) trays[color] = fullSingleTray(color, rng);
+  for (const color of COLORS) trays[color] = fullSingleTray(color, rng, robotDefs);
   return trays;
 }
 
@@ -143,18 +143,19 @@ function poseOnSegs(def, segs, fallbackPos, t) {
 /**
  * @param pattern 3x3 colours or null
  * @param trays   output of fullTrays() (not mutated)
- * @param opts    optional { enabledRobots?: Iterable<string>, preFilled?: Array<{id,color,slot}> }
+ * @param opts    optional { robots?: Array, enabledRobots?: Iterable<string>, preFilled?: Array<{id,color,slot}> }
  */
 export function buildCycle(pattern, trays = fullTrays(), opts = {}) {
+  const robotDefs = opts.robots || ROBOTS;
   const stock = cloneTrays(trays);
   const enabledSet = opts.enabledRobots
     ? new Set(opts.enabledRobots)
-    : new Set(ROBOTS.map(r => r.id));
-  const enabledDefs = ROBOTS.filter(r => enabledSet.has(r.id));
+    : new Set(robotDefs.map(r => r.id));
+  const enabledDefs = robotDefs.filter(r => enabledSet.has(r.id));
   const preFilled = (opts.preFilled || []).map(p => ({ ...p, slot: { ...p.slot } }));
   const preFilledKeys = new Set(preFilled.map(p => `${p.slot.r},${p.slot.c}`));
 
-  const robots = ROBOTS.map(r => ({
+  const robots = robotDefs.map(r => ({
     def: r, enabled: enabledSet.has(r.id), t: 0, pos: { ...parkXY(r) }, segs: [],
     phase: enabledSet.has(r.id) ? 'pick' : 'done', job: null,
   }));
@@ -407,7 +408,7 @@ export function buildCycle(pattern, trays = fullTrays(), opts = {}) {
   events.push({ t: duration, robot: '-', text: missing.length ? 'Box cycle done (some slots empty: refill trays)' : 'Box full' });
 
   return {
-    pattern: pattern.map(r => r.slice()), segments, pieces, preFilled, events, duration, missing,
+    pattern: pattern.map(r => r.slice()), robotDefs, segments, pieces, preFilled, events, duration, missing,
     enabledRobots: [...enabledSet],
     traysBefore: cloneTrays(trays), traysAfter: stock,
     boxIntervals: Object.fromEntries(robots.map(r => [r.def.id, r.boxIntervals || []])),
@@ -416,8 +417,9 @@ export function buildCycle(pattern, trays = fullTrays(), opts = {}) {
 
 // State of every robot and piece at time t
 export function stateAt(cycle, t) {
+  const robotDefs = cycle.robotDefs || ROBOTS;
   const robots = {};
-  for (const def of ROBOTS) {
+  for (const def of robotDefs) {
     const segs = cycle.segments[def.id];
     const s = findSeg(segs, t);
     const lt = Math.min(Math.max(t - s.t0, 0), s.t1 - s.t0);

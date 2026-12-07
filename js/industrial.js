@@ -2,10 +2,10 @@
 // - Interactive 3D operator push-button pedestal (Start, Stop, Reset/Replace, latching E-Stop)
 // - Live 3-colour Andon stack light tower (Green / Amber / Red)
 // - Overhead machine-vision camera gantry (2 industrial cameras + LED ring lights)
-// - PLC electrical control cabinet with DIN rails, PLC CPU, 8 servo drives & removable door
+// - PLC electrical control cabinet with DIN rails, PLC CPU, 4 servo drives & clickable hinged door
 import * as THREE from 'three';
 import { TABLE, SHELF } from './config.js';
-import { P, makeLabel } from './robot.js';
+import { P } from './robot.js';
 
 function tag(mesh, info, action = null) {
   mesh.userData.info = info;
@@ -80,6 +80,7 @@ export class IndustrialCell {
       { title: 'STOP Push Button (3D interactive)', text: 'Red stop push button. Click to pause the sorting cycle.' }, 'stop');
     this.btnReset = mkBtn(20, 16, 0xf59e0b, 'RESET / REPLACE',
       { title: 'RESET / REPLACE BOX Button (3D interactive)', text: 'Amber illuminated button. Click to replace a full box or reset an E-Stop.' }, 'reset');
+    this._btnPress = { start: 0, stop: 0, reset: 0 };
 
     // Latching Red Mushroom E-STOP on yellow bezel
     const eBezel = new THREE.Mesh(new THREE.CylinderGeometry(28, 30, 6, 24), MAT.yellow);
@@ -89,7 +90,7 @@ export class IndustrialCell {
     this.eStopMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, emissive: 0x000000, roughness: 0.3 });
     this.eStopCap = new THREE.Mesh(new THREE.CylinderGeometry(25, 21, 14, 24), this.eStopMat);
     this.eStopCap.position.set(88, 50, 8);
-    const eInfo = { title: 'EMERGENCY STOP (E-STOP, 3D interactive)', text: 'Latching mushroom E-Stop (ISO 13850). Click to latch/halt all 4 arms and cut vacuum pumps; click again to twist-release.' };
+    const eInfo = { title: 'EMERGENCY STOP (E-STOP, 3D interactive)', text: 'Latching mushroom E-Stop (ISO 13850). Click to latch/halt both arms (4 servos) and cut vacuum pumps; click again to twist-release.' };
     tag(eBezel, eInfo, 'estop'); tag(eStem, eInfo, 'estop'); tag(this.eStopCap, eInfo, 'estop');
     head.add(eBezel, eStem, this.eStopCap);
 
@@ -112,11 +113,6 @@ export class IndustrialCell {
     head.add(keyBase, this.keyTab, modeLed);
 
     cg.add(head);
-
-    const lbl = makeLabel('OPERATOR CONSOLE', 0x38bdf8);
-    lbl.scale.set(175, 30, 1);
-    lbl.position.set(0, 145, 0);
-    cg.add(lbl);
 
     this.group.add(cg);
   }
@@ -190,8 +186,9 @@ export class IndustrialCell {
 
   _buildPlcCabinet() {
     const cab = new THREE.Group();
-    // Mounted underneath the left-front side of the table so it is easy to inspect
-    cab.position.set(-540, -TABLE.thickness - 260, 150);
+    // Mounted centered at the back of the table facing outward (-Z) so the hinged door swings open freely
+    cab.position.set(0, -TABLE.thickness - 260, -370);
+    cab.rotation.y = Math.PI;
 
     const W = 540, H = 440, D = 260, t = 12;
     const back = new THREE.Mesh(new THREE.BoxGeometry(W, H, t), MAT.cabBody);
@@ -207,7 +204,7 @@ export class IndustrialCell {
     const plate = new THREE.Mesh(new THREE.BoxGeometry(W - 36, H - 36, 6), MAT.backplate);
     plate.position.z = -D / 2 + 12;
 
-    const cabInfo = { title: 'PLC Electrical Control Cabinet', text: 'IP54 steel control enclosure housing the PLC CPU, 8 servo drives (M1A–M4B), 24 V DC PSU, and safety relay. Use "Hide cabinet door" to inspect inside.' };
+    const cabInfo = { title: 'PLC Electrical Control Cabinet', text: 'IP54 steel control enclosure mounted on the back of the table housing the PLC CPU, 4 servo drives (M1A–M2B), 24 V DC PSU, and safety relay. Click the door to swing it open/closed.' };
     for (const m of [back, top, bot, left, right]) { tag(m, cabInfo); cab.add(m); }
     cab.add(plate);
 
@@ -221,27 +218,27 @@ export class IndustrialCell {
     // Top row: PLC CPU + 24 V PSU + Safety Relay
     const plc = new THREE.Mesh(new THREE.BoxGeometry(110, 110, 75), MAT.plc);
     plc.position.set(-165, 95, -D / 2 + 56);
-    tag(plc, { title: 'Industrial PLC Controller', text: 'Main motion PLC coordinating the 4 quadrant robots, box-zone interlock, vacuum pump control, and operator console I/O.' });
+    tag(plc, { title: 'Industrial PLC Controller', text: 'Main motion PLC coordinating both biglide arms (R1 & R2), box-zone interlock, vacuum pump control, and operator console I/O.' });
     this.plcLedMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x16a34a });
     const plcLed = new THREE.Mesh(new THREE.BoxGeometry(14, 14, 6), this.plcLedMat);
     plcLed.position.set(-165, 130, -D / 2 + 96);
 
     const psu = new THREE.Mesh(new THREE.BoxGeometry(90, 110, 80), MAT.psu);
     psu.position.set(-40, 95, -D / 2 + 58);
-    tag(psu, { title: '24 V DC Power Supply (20 A)', text: 'Regulated 24 V DC DIN-rail PSU powering the PLC, 4 dedicated vacuum pumps (VP1–VP4), solenoid valves, and sensors.' });
+    tag(psu, { title: '24 V DC Power Supply (20 A)', text: 'Regulated 24 V DC DIN-rail PSU powering the PLC, 2 dedicated vacuum pumps (VP1–VP2), solenoid valves, and sensors.' });
 
     const safety = new THREE.Mesh(new THREE.BoxGeometry(52, 100, 72), MAT.yellow);
     safety.position.set(55, 95, -D / 2 + 54);
-    tag(safety, { title: 'Safety Relay (ISO 13849 Cat. 4)', text: 'Dual-channel E-Stop safety relay that cuts Safe Torque Off (STO) to all 8 servo drives and disables vacuum pumps on E-Stop.' });
+    tag(safety, { title: 'Safety Relay (ISO 13849 Cat. 4)', text: 'Dual-channel E-Stop safety relay that cuts Safe Torque Off (STO) to all 4 servo drives and disables vacuum pumps on E-Stop.' });
 
     cab.add(plc, plcLed, psu, safety);
 
-    // Bottom row: 8 Servo Drives (M1A..M4B)
+    // Bottom row: 4 Servo Drives (M1A..M2B)
     this.driveLeds = [];
-    const driveNames = ['M1A', 'M1B', 'M2A', 'M2B', 'M3A', 'M3B', 'M4A', 'M4B'];
+    const driveNames = ['M1A', 'M1B', 'M2A', 'M2B'];
     driveNames.forEach((dn, i) => {
-      const dx = -210 + i * 60;
-      const drv = new THREE.Mesh(new THREE.BoxGeometry(46, 130, 88), MAT.drive);
+      const dx = -135 + i * 90;
+      const drv = new THREE.Mesh(new THREE.BoxGeometry(56, 130, 88), MAT.drive);
       drv.position.set(dx, -80, -D / 2 + 62);
       tag(drv, { title: `Servo Drive ${dn}`, text: `EtherCAT closed-loop servo amplifier driving axis ${dn} with Safe Torque Off (STO).` });
       const ledMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x16a34a });
@@ -251,27 +248,65 @@ export class IndustrialCell {
       cab.add(drv, led);
     });
 
-    // Removable front door with handle + yellow high-voltage badge
-    this.cabinetDoor = new THREE.Group();
+    // Hinged front door with handle, hinges & yellow high-voltage badge (click to open/close)
+    this.doorOpen = false;
+    this.doorAngle = 0;
+    this.doorPivot = new THREE.Group();
+    this.doorPivot.position.set(-W / 2 + 4, 0, D / 2);
+
+    // 2 visible hinge knuckles on the left edge
+    for (const hy of [-140, 140]) {
+      const hinge = new THREE.Mesh(new THREE.CylinderGeometry(7, 7, 36, 12), MAT.black);
+      hinge.position.set(0, hy, 4);
+      this.doorPivot.add(hinge);
+    }
+
+    const doorInfo = {
+      title: 'PLC Cabinet Door (3D interactive)',
+      text: 'Click the cabinet door or handle to smoothly swing it open or closed and inspect the PLC CPU, 24 V PSU, safety relay, and 4 servo drives (M1A–M2B).',
+    };
     const doorMesh = new THREE.Mesh(new THREE.BoxGeometry(W - 8, H - 8, 10), MAT.cabDoor);
-    doorMesh.position.z = D / 2;
-    tag(doorMesh, cabInfo);
+    doorMesh.position.set((W - 8) / 2, 0, 0);
+    tag(doorMesh, doorInfo, 'toggleCabinetDoor');
+
     const handle = new THREE.Mesh(new THREE.BoxGeometry(16, 76, 22), MAT.black);
-    handle.position.set(W / 2 - 42, 0, D / 2 + 12);
+    handle.position.set(W - 46, 0, 12);
+    tag(handle, doorInfo, 'toggleCabinetDoor');
+
     const hvBadge = new THREE.Mesh(new THREE.CircleGeometry(34, 3), MAT.yellow);
     hvBadge.rotation.z = Math.PI / 6;
-    hvBadge.position.set(-140, 80, D / 2 + 7);
-    this.cabinetDoor.add(doorMesh, handle, hvBadge);
-    cab.add(this.cabinetDoor);
+    hvBadge.position.set(W / 2 - 144, 80, 7);
+    tag(hvBadge, doorInfo, 'toggleCabinetDoor');
+
+    this.doorPivot.add(doorMesh, handle, hvBadge);
+    cab.add(this.doorPivot);
 
     this.group.add(cab);
   }
 
-  setCabinetDoorVisible(v) {
-    this.cabinetDoor.visible = v;
+  setCabinetDoorOpen(open) {
+    this.doorOpen = !!open;
   }
 
-  update({ mode, playing, eStop, timeSec, autoSwap = false, conveyorPaused = false }) {
+  triggerButtonPress(name) {
+    if (name in this._btnPress) this._btnPress[name] = 0.16;
+  }
+
+  setCabinetDoorVisible(v) {
+    this.doorOpen = !v;
+    this.doorAngle = this.doorOpen ? -2.0 : 0;
+    this.doorPivot.rotation.y = this.doorAngle;
+  }
+
+  update({ mode, playing, eStop, timeSec, dt = 0, autoSwap = false, conveyorPaused = false }) {
+    // Smoothly swing hinged PLC cabinet door open (-115°) or closed (0°)
+    const targetAngle = this.doorOpen ? -2.0 : 0;
+    if (Math.abs(this.doorAngle - targetAngle) > 1e-4) {
+      const step = Math.max(dt, 0.016) * 6.5;
+      const diff = targetAngle - this.doorAngle;
+      this.doorAngle += Math.abs(diff) <= step ? diff : Math.sign(diff) * step;
+      this.doorPivot.rotation.y = this.doorAngle;
+    }
     const blinkFast = Math.floor(timeSec * 4) % 2 === 0;
     const blinkSlow = Math.floor(timeSec * 1.8) % 2 === 0;
 
@@ -291,14 +326,22 @@ export class IndustrialCell {
     this.ledAmber.emissive.setHex(aOn ? 0xf59e0b : 0x000000);
     this.ledRed.emissive.setHex(rOn ? 0xef4444 : 0x000000);
 
-    // Operator console buttons
+    // Operator console buttons + physical push-in feedback
+    const stepBtn = (key, btn) => {
+      if (this._btnPress[key] > 0) this._btnPress[key] = Math.max(0, this._btnPress[key] - Math.max(dt, 0.016));
+      btn.cap.position.y = this._btnPress[key] > 0 ? 31.5 : 36;
+    };
+    stepBtn('start', this.btnStart);
+    stepBtn('stop', this.btnStop);
+    stepBtn('reset', this.btnReset);
+
     this.btnStart.mat.emissive.setHex(gOn ? 0x16a34a : 0x000000);
     this.btnStop.mat.emissive.setHex(!gOn && !eStop ? 0x7f1d1d : 0x000000);
     this.btnReset.mat.emissive.setHex((mode === 'boxFull' || eStop) && blinkSlow ? 0xd97706 : 0x000000);
     this.eStopCap.position.y = eStop ? 41 : 50;
     this.eStopMat.emissive.setHex(eStop && blinkFast ? 0xef4444 : 0x000000);
 
-    // Cabinet PLC + 8 servo drive LEDs
+    // Cabinet PLC + 4 servo drive LEDs
     this.plcLedMat.color.setHex(eStop ? 0xef4444 : 0x22c55e);
     this.plcLedMat.emissive.setHex(eStop ? 0xdc2626 : 0x16a34a);
     for (const m of this.driveLeds) {

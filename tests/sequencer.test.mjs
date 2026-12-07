@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCycle, stateAt, fullTrays, countTrayStock, pieceBelongsToRobot } from '../js/sequencer.js';
+import { buildCycle, stateAt, fullTrays, countTrayStock, pieceBelongsToRobot, canDisableRobot } from '../js/sequencer.js';
 import { COLORS, ROBOTS, BOX, BOX_ZONE_RADIUS, TOOL, CARRIAGE_LIMIT, TRAY, TRAY_X, TRAY_COUNT } from '../js/config.js';
 import { ik } from '../js/kinematics.js';
 import { pairGap, CLEARANCE } from '../js/collision.js';
@@ -97,14 +97,16 @@ for (const [name, pattern] of Object.entries(patterns)) {
   });
 }
 
-test('all-blue pattern uses both left-side quadrant arms in parallel and completes fast', () => {
+test('all-blue pattern uses both arms (R1 & R2) in parallel and completes fast', () => {
   const trays = fullTrays(makeRng(123));
   const cBlue = buildCycle(patterns.allBlue, trays);
   const cMix = buildCycle(PRESETS['Four colours'], trays);
   const usedArms = new Set(cBlue.pieces.map(p => p.robot));
-  assert.deepEqual([...usedArms].sort(), ['R1', 'R3']);
+  assert.deepEqual([...usedArms].sort(), ['R1', 'R2']);
   assert.ok(cBlue.duration < 12, `all-blue too slow: ${cBlue.duration.toFixed(2)}s`);
-  assert.ok(cMix.duration < 12, `four-colours too slow: ${cMix.duration.toFixed(2)}s`);
+  assert.ok(cMix.duration < 14, `four-colours too slow: ${cMix.duration.toFixed(2)}s`);
+  assert.equal(canDisableRobot('R1', patterns.allBlue, ['R1', 'R2']), true);
+  assert.equal(canDisableRobot('R1', patterns.allBlue, ['R1']), false);
 });
 
 test('trays deplete across multiple boxes and report missing when empty', () => {

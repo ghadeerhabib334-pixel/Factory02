@@ -15,6 +15,23 @@ test('fk(ik(p)) == p for reachable points', () => {
   }
 });
 
+test('2-arm robots reach all 4 trays and all 9 central box slots', () => {
+  for (const r of ROBOTS) {
+    const yEdge = r.ySign > 0 ? 284 : -284;
+    for (const x of [-859, -450, 0, 450, 859]) {
+      for (const y of [0, yEdge]) {
+        const c = ik({ x, y }, r);
+        assert.ok(c !== null, `${r.id} cannot reach (${x}, ${y})`);
+      }
+    }
+    for (const bx of [-40, 0, 40]) {
+      for (const by of [-40, 0, 40]) {
+        assert.ok(ik({ x: bx, y: by }, r) !== null, `${r.id} cannot reach box slot (${bx}, ${by})`);
+      }
+    }
+  }
+});
+
 test('unreachable points return null', () => {
   const r = ROBOTS[0];
   assert.equal(ik({ x: 0, y: r.railY - 700 }, r), null);  // beyond link length (580)

@@ -4,7 +4,7 @@
 // - Side-mounted 90°-rotated straight barrier pneumatic cylinder (CYL-2) mounted directly on the table
 import * as THREE from 'three';
 import { TABLE, BOX, BOX_STORE, BOX_CLAMP } from './config.js';
-import { P, makeLabel } from './robot.js';
+import { P } from './robot.js';
 export { computeBoxSwapState, conveyorSlotX, isConveyorFull, stepConveyorBoxes } from './box-handling-logic.js';
 
 function tag(mesh, info) {
@@ -119,11 +119,6 @@ export class BoxHandlingSystem {
     sens.position.set(postOff + 14, -100, 0);
     tag(sens, { title: 'Box Store Optical Sensor (B5)', text: 'Detects when empty boxes remain in the under-table magazine.' });
     mg.add(sens);
-
-    const lbl = makeLabel('BOX STORE', 0xf59e0b);
-    lbl.scale.set(145, 28, 1);
-    lbl.position.set(0, -345, postOff + 18);
-    mg.add(lbl);
 
     const liftInfo = {
       title: 'Push-Up Lift Cylinder (CYL-3)',

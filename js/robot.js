@@ -182,9 +182,6 @@ export class ChocoRobot {
     this.hose = new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(), new THREE.Vector3(0, 1, 0)), 1, 3, 6), this.hoseMat);
     this.tool.add(this.hose);
     this.hoseKey = '';
-
-    this.label = makeLabel(id, accent);
-    this.group.add(this.label);
   }
 
   setState(s, opts = {}) {
@@ -234,8 +231,6 @@ export class ChocoRobot {
     if (opts.air && !eStop) glow = s.Y3 ? 0xff8800 : (s.Y2 ? (s.B1 ? 0x00c8ff : 0x0066aa) : 0);
     this.hoseMat.emissive.setHex(glow);
     this.hoseMat.color.setHex(glow ? 0x334455 : 0x1a1a1a);
-
-    this.label.position.copy(P((s.x1 + s.x2) / 2, def.railY, h + 70));
   }
 }
 

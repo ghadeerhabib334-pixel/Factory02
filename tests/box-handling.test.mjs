@@ -153,28 +153,21 @@ test('canDisableRobot blocks disabling the last robot serving a color in the act
     ['purple', 'red', 'blue'],
     ['green', 'purple', 'red'],
   ];
-  const all4 = new Set(['R1', 'R2', 'R3', 'R4']);
-  // With all 4 enabled, any single robot can be disabled because its partner on the same side stays ON
-  assert.equal(canDisableRobot('R3', fourColor, all4), true);
-  assert.equal(canDisableRobot('R4', fourColor, all4), true);
+  const both = new Set(['R1', 'R2']);
+  // With both arms enabled, either arm can be disabled because the other covers all 4 colors
+  assert.equal(canDisableRobot('R1', fourColor, both), true);
+  assert.equal(canDisableRobot('R2', fourColor, both), true);
 
-  // With R3 already OFF, R1 CANNOT be disabled because red/blue are in the pattern
-  const noR3 = new Set(['R1', 'R2', 'R4']);
-  assert.equal(canDisableRobot('R1', fourColor, noR3), false);
-  // R4 can still be disabled because R2 serves green/purple
-  assert.equal(canDisableRobot('R4', fourColor, noR3), true);
+  // With only one arm left, it CANNOT be disabled while the pattern needs chocolates
+  assert.equal(canDisableRobot('R1', fourColor, new Set(['R1'])), false);
+  assert.equal(canDisableRobot('R2', fourColor, new Set(['R2'])), false);
 
-  // On an all-blue pattern, R2 and R4 can BOTH be disabled, but not both R1 and R3
-  const allBlue = [
-    ['blue', 'blue', 'blue'],
-    ['blue', 'blue', 'blue'],
-    ['blue', 'blue', 'blue'],
-  ];
-  assert.equal(canDisableRobot('R2', allBlue, new Set(['R1', 'R2', 'R3'])), true);
-  assert.equal(canDisableRobot('R1', allBlue, new Set(['R1'])), false);
+  // On an empty pattern, any arm can be disabled
+  const empty = [[null, null, null], [null, null, null], [null, null, null]];
+  assert.equal(canDisableRobot('R1', empty, new Set(['R1'])), true);
 });
 
-test('buildCycle with fewer enabled robots preserves strict quadrant limits and compares cycle times', () => {
+test('buildCycle with 1 enabled robot vs 2 enabled robots compares cycle times', () => {
   let seed = 77;
   const rng = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const trays = fullTrays(rng);
@@ -183,14 +176,14 @@ test('buildCycle with fewer enabled robots preserves strict quadrant limits and 
     ['purple', 'red', 'blue'],
     ['green', 'purple', 'red'],
   ];
-  const cyc4 = buildCycle(pattern, trays, { enabledRobots: ['R1', 'R2', 'R3', 'R4'] });
   const cyc2 = buildCycle(pattern, trays, { enabledRobots: ['R1', 'R2'] });
+  const cyc1 = buildCycle(pattern, trays, { enabledRobots: ['R1'] });
 
-  assert.equal(cyc4.missing.length, 0);
   assert.equal(cyc2.missing.length, 0);
-  assert.equal(cyc2.pieces.length, 9);
-  assert.ok(cyc2.pieces.every(p => p.robot === 'R1' || p.robot === 'R2'), 'only enabled robots pick');
-  assert.ok(cyc4.duration < cyc2.duration, `4 robots (${cyc4.duration.toFixed(2)}s) should be faster than 2 robots (${cyc2.duration.toFixed(2)}s)`);
+  assert.equal(cyc1.missing.length, 0);
+  assert.equal(cyc1.pieces.length, 9);
+  assert.ok(cyc1.pieces.every(p => p.robot === 'R1'), 'only enabled robot picks');
+  assert.ok(cyc2.duration < cyc1.duration, `2 robots (${cyc2.duration.toFixed(2)}s) should be faster than 1 robot (${cyc1.duration.toFixed(2)}s)`);
 });
 
 test('buildCycle with preFilled fills only the remaining missing slots after a tray refill', () => {
